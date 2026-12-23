@@ -14,6 +14,7 @@ const categoryRoutes = require("./routes/categories");
 const { protect, isAdmin } = require("./middlewares/authMiddleware");
 const { apiLimiter, strictLimiter } = require("./middlewares/rateLimiter");
 const { sanitizeInput } = require("./middlewares/validators");
+const { resolveAllowedOrigins, requestOrigin } = require("./utils/clientPlatform");
 
 const crypto = require("crypto");
 const app = express();
@@ -21,19 +22,10 @@ const app = express();
 // Trust only known private/loopback ranges — prevents X-Forwarded-For spoofing on Render
 app.set("trust proxy", "loopback, linklocal, uniquelocal");
 
-// Log allowed origins for debugging
-const allowedOrigins = process.env.ALLOWED_ORIGINS
-  ? process.env.ALLOWED_ORIGINS.split(",").map((o) => o.trim())
-  : [
-      // Development
-      "http://localhost:5173",
-      "http://localhost:3000",
-      "http://127.0.0.1:5173",
-      "http://127.0.0.1:3000",
-      // Production
-      "https://www.infinitycraftspace.com",
-      "https://infinitycraftspace.com",
-    ];
+// ALLOWED_ORIGINS replaces the web defaults, but the Capacitor app origins
+// (https://localhost Android, capacitor://localhost iOS) are ALWAYS allowed —
+// see utils/clientPlatform.js. Everything else stays strict in production.
+const allowedOrigins = resolveAllowedOrigins(process.env.ALLOWED_ORIGINS);
 
 console.log("CORS Allowed Origins:", allowedOrigins);
 
@@ -84,6 +76,7 @@ const corsMiddleware = cors({
       "Origin",
       "X-Requested-With",
       "X-CSRF-Token",
+      "X-Client-Platform", // Capacitor app identifies itself for native auth flow
     ],
     exposedHeaders: ["Content-Length", "X-JSON-Response"],
     maxAge: 86400, // 24 hours
@@ -107,7 +100,7 @@ app.use((req, res, next) => {
     res.header("Access-Control-Allow-Credentials", "true");
     res.header(
       "Access-Control-Allow-Headers",
-      "Origin, X-Requested-With, Content-Type, Accept, Authorization",
+      "Origin, X-Requested-With, Content-Type, Accept, Authorization, X-CSRF-Token, X-Client-Platform",
     );
     res.header(
       "Access-Control-Allow-Methods",
@@ -178,13 +171,13 @@ function csrfProtect(req, res, next) {
   if (headerToken) {
     // Use the same allow-list as CORS (it has built-in production defaults when
     // ALLOWED_ORIGINS is unset) and compare exact origins, not string prefixes.
-    let requestOrigin = "";
-    try {
-      requestOrigin = new URL(req.headers.origin || req.headers.referer || "").origin;
-    } catch {
-      /* missing or malformed Origin/Referer */
-    }
-    if (requestOrigin && allowedOrigins.includes(requestOrigin)) return next();
+    // requestOrigin() also handles capacitor://localhost, whose URL.origin
+    // is the opaque string "null" (non-special scheme) — without that, every
+    // iOS app request would fail this fallback when its _csrf cookie is
+    // blocked by WKWebView. Still an exact allow-list match on a forbidden
+    // header, so the check is no weaker than before.
+    const origin = requestOrigin(req);
+    if (origin && allowedOrigins.includes(origin)) return next();
   }
 
   return res.status(403).json({ success: false, error: "Invalid CSRF token" });
@@ -294,6 +287,8 @@ app.use("/api/instagram", require("./routes/instagram"));
 app.use("/api/seo-agent", require("./routes/seoAgent"));
 app.use("/api/marketing", require("./routes/marketing"));
 app.use("/api/chat", require("./routes/chat"));
+// Push token registry for the Capacitor app (optionalAuth; no sender yet)
+app.use("/api/push", require("./routes/push"));
 // Dynamic sitemap (no auth required — for search engine crawlers)
 app.use("/", require("./routes/sitemap"));
 // Crawler-ready HTML for AI/answer-engine bots (GEO/AEO)
