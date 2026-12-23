@@ -28,6 +28,7 @@ const ChatLog = require("../models/ChatLog");
 const { embedText, buildProductText } = require("../utils/embeddings");
 const { estimateDelivery } = require("../utils/deliveryCalculator");
 const { resolveUserOrderId } = require("../utils/orderLookup");
+const { RETURN_WINDOW_DAYS, daysSinceDelivery } = require("../utils/returnsWindow");
 
 const claude = new Anthropic.default({ apiKey: process.env.ANTHROPIC_API_KEY });
 
@@ -637,8 +638,7 @@ async function toolInitiateReturn({ orderId, items, reason, returnType, reasonDe
   if (order.status !== "delivered") return { success: false, message: `Only delivered orders can be returned. This order is currently **${order.status}**.` };
 
   const deliveredAt = order.deliveredAt || order.updatedAt;
-  const daysSince = Math.floor((Date.now() - new Date(deliveredAt)) / (1000 * 60 * 60 * 24));
-  if (daysSince > 3) return { success: false, message: "The 3-day return window for this order has passed." };
+  if (daysSinceDelivery(deliveredAt) > RETURN_WINDOW_DAYS) return { success: false, message: `The ${RETURN_WINDOW_DAYS}-day return window for this order has passed.` };
 
   const existingRequest = await ReturnRequest.findOne({ orderId, userId }).lean();
   if (existingRequest) return { success: false, message: "A return request already exists for this order." };

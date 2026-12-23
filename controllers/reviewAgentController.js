@@ -13,6 +13,7 @@ const Review = require("../models/Review");
 const Product = require("../models/Product");
 const Notification = require("../models/Notification");
 const { callClaudeJSON } = require("../utils/agentRunner");
+const { recalculateProductRating } = require("../utils/productRatings");
 
 // ── Prompts ───────────────────────────────────────────────────────────────────
 
@@ -89,16 +90,19 @@ Verified Purchase: ${review.isVerifiedPurchase ? "yes" : "no"}`;
     const modResult = await callClaudeJSON(SYSTEM_MODERATION, userPrompt, 600);
 
     if (modResult._parseError) {
-      // Agent failed to produce valid JSON — safe fallback: approve the review
+      // Agent failed to produce valid JSON — fail closed: leave the review
+      // pending for a human moderator instead of auto-approving it.
       console.warn(`[ReviewAgent] JSON parse error for review ${review._id}:`, modResult.raw);
-      await Review.findByIdAndUpdate(review._id, { status: "approved" });
+      await Review.findByIdAndUpdate(review._id, { status: "pending" });
+      await recalculateProductRating(review.product);
       return;
     }
 
     const updatePayload = {
-      status: modResult.suggestedStatus || "approved",
+      // Only an explicit, valid "approved" suggestion publishes the review.
+      status: modResult.suggestedStatus === "approved" ? "approved" : "pending",
       aiModeration: {
-        verdict:     modResult.verdict || "genuine",
+        verdict:     ["genuine", "suspicious", "spam"].includes(modResult.verdict) ? modResult.verdict : "suspicious",
         reason:      modResult.reason  || "",
         confidence:  modResult.confidence ?? 0.5,
         processedAt: new Date(),
@@ -163,12 +167,15 @@ Verified Purchase: ${review.isVerifiedPurchase ? "yes" : "no"}`;
     }
 
     await Review.findByIdAndUpdate(review._id, updatePayload);
+    await recalculateProductRating(review.product);
 
     console.log(`[ReviewAgent] ${review._id} → verdict: ${modResult.verdict}, status: ${updatePayload.status}`);
   } catch (err) {
     console.error(`[ReviewAgent] Failed for review ${review._id}:`, err.message);
-    // Safe fallback — never leave review in limbo
-    await Review.findByIdAndUpdate(review._id, { status: "approved" }).catch(() => {});
+    // Fail closed: moderation being unavailable must not publish the review.
+    // It stays in the admin pending queue.
+    await Review.findByIdAndUpdate(review._id, { status: "pending" }).catch(() => {});
+    await recalculateProductRating(review.product).catch(() => {});
   }
 }
 

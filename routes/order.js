@@ -1,9 +1,7 @@
 const express = require("express");
 const router = express.Router();
 const { protect, isAdmin } = require("../middlewares/authMiddleware");
-const { orderValidation } = require("../middlewares/validators");
 const {
-  createOrder,
   getUserOrders,
   getOrderById,
   updateOrderStatus,
@@ -12,7 +10,8 @@ const {
   ackStatusUpdates,
 } = require("../controllers/orderController");
 
-router.post("/", orderValidation, createOrder);
+// NOTE: orders are created only by the verified Razorpay checkout flow
+// (POST /api/payment). The legacy unpaid POST /api/orders path was removed.
 router.get("/", getUserOrders);
 router.get("/status-updates", getStatusUpdates); // before /:orderId
 router.post("/status-updates/ack", ackStatusUpdates);

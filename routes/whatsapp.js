@@ -108,6 +108,7 @@ router.post("/resend/:logId", protect, adminOnly, async (req, res) => {
       orderId: log.orderId,
       userId: log.userId,
       eventType: log.eventType,
+      existingLog: log, // reuse the row — a new row would leave this one due again
     });
 
     res.json({ success: true, message: "Resend triggered" });

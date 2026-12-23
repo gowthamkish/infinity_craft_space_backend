@@ -4,7 +4,6 @@ const Product = require("../models/Product");
 const Notification = require("../models/Notification");
 const User = require("../models/User");
 const { notifyCustomerStatusChange } = require("../services/whatsappService");
-const { resolveUnitPrice } = require("../utils/stringSizes");
 const { releaseCouponUse } = require("../utils/coupons");
 const { attachItemImages } = require("../utils/orderImages");
 const { enqueueEmail } = require("../utils/emailQueue");
@@ -12,74 +11,6 @@ const { sendAdminOrderCancelledEmail } = require("../utils/emailService");
 
 // Customers may cancel a paid order until it is shipped.
 const CUSTOMER_CANCELLABLE = ["confirmed", "processing"];
-
-const createOrder = async (req, res) => {
-  try {
-    const { items, shippingAddress, discount } = req.body;
-    const userId = req.user._id;
-
-    // Batch-fetch all products in one query — never trust client-sent prices
-    const productIds = items.map((i) => i.product?._id || i.productId).filter(Boolean);
-    const dbProducts = await Product.find({ _id: { $in: productIds }, isActive: true }).lean();
-    const productMap = Object.fromEntries(dbProducts.map((p) => [String(p._id), p]));
-
-    const verifiedItems = [];
-    for (const item of items) {
-      const prodId = String(item.product?._id || item.productId);
-      const dbProduct = productMap[prodId];
-
-      if (!dbProduct) {
-        return res.status(400).json({
-          success: false,
-          error: `Product not found or unavailable: ${prodId}`,
-        });
-      }
-      if (dbProduct.stock < item.quantity) {
-        return res.status(400).json({
-          success: false,
-          error: `Insufficient stock for "${dbProduct.name}" (requested: ${item.quantity}, available: ${dbProduct.stock})`,
-        });
-      }
-
-      const resolved = resolveUnitPrice(dbProduct, item.stringSize ?? item.selectedStringSize);
-      if (resolved.error) {
-        return res.status(400).json({ success: false, error: resolved.error });
-      }
-
-      verifiedItems.push({
-        product: {
-          _id:         dbProduct._id,
-          name:        dbProduct.name,
-          price:       resolved.price,         // always use DB price (size-specific for string products)
-          description: dbProduct.description || "",
-          category:    dbProduct.category,
-          subCategory: dbProduct.subCategory,
-        },
-        quantity:   item.quantity,
-        selectedStringSize: resolved.stringSize,
-        totalPrice: resolved.price * item.quantity,
-        variant:    item.variant || {},
-      });
-    }
-
-    const subtotal = verifiedItems.reduce((sum, i) => sum + i.totalPrice, 0);
-
-    const order = new Order({
-      userId,
-      items: verifiedItems,
-      subtotal,
-      totalAmount: subtotal,
-      shippingAddress,
-      ...(discount ? { discount } : {}),
-    });
-
-    await order.save();
-    res.status(201).json({ success: true, order });
-  } catch (error) {
-    console.error("Error creating order:", error);
-    res.status(500).json({ success: false, error: "Failed to create order" });
-  }
-};
 
 const getUserOrders = async (req, res) => {
   try {
@@ -463,4 +394,4 @@ const cancelOrder = async (req, res) => {
   }
 };
 
-module.exports = { cancelOrder, createOrder, getUserOrders, getOrderById, updateOrderStatus, downloadInvoice, getStatusUpdates, ackStatusUpdates };
+module.exports = { cancelOrder, getUserOrders, getOrderById, updateOrderStatus, downloadInvoice, getStatusUpdates, ackStatusUpdates };

@@ -5,6 +5,7 @@ const Order = require("../models/Order");
 const { protect, isAdmin } = require("../middlewares/authMiddleware");
 const { uploadBase64Image, deleteImage } = require("../config/cloudinary");
 const { runReviewModerationAgent } = require("../controllers/reviewAgentController");
+const { recalculateProductRating } = require("../utils/productRatings");
 
 // Get all reviews for a product (public)
 
@@ -12,14 +13,14 @@ const { runReviewModerationAgent } = require("../controllers/reviewAgentControll
 // user's order. Failed uploads are logged and skipped, as before.
 async function uploadReviewImages(imagesToUpload) {
   const results = await Promise.allSettled(
-    imagesToUpload.map((imageData) => uploadBase64Image(imageData.base64, "reviews")),
+    imagesToUpload.map((imageData) => uploadBase64Image(imageData.base64 || imageData.data || imageData, { folder: "reviews" })),
   );
   const uploaded = [];
   results.forEach((r, i) => {
     if (r.status === "fulfilled") {
       uploaded.push({
-        url: r.value.secure_url,
-        publicId: r.value.public_id,
+        url: r.value.url,
+        publicId: r.value.publicId,
         originalName: imagesToUpload[i].name || "review-image",
       });
     } else {
@@ -70,7 +71,8 @@ router.get("/product/:productId", async (req, res) => {
       product: productId,
       status: "approved",
     })
-      .populate("user", "username email")
+      // Public response: never expose customer email addresses.
+      .populate("user", "username")
       .sort(sortOptions)
       .skip(skip)
       .limit(parseInt(limit));
@@ -224,14 +226,15 @@ router.post("/", protect, async (req, res) => {
     });
 
     await review.save();
+    await recalculateProductRating(review.product);
 
     // Fire-and-forget: run AI moderation agent asynchronously
     runReviewModerationAgent(review).catch((e) =>
       console.error("[ReviewAgent] Unhandled error:", e.message)
     );
 
-    // Populate user info before returning
-    await review.populate("user", "username email");
+    // Populate user info before returning (username only — no email leakage)
+    await review.populate("user", "username");
 
     res.status(201).json({
       success: true,
@@ -280,12 +283,15 @@ router.put("/:reviewId", protect, async (req, res) => {
       });
     }
 
-    // Delete specified images from Cloudinary
-    if (imagesToDelete && imagesToDelete.length > 0) {
-      await deleteReviewImages(imagesToDelete);
-      // Remove deleted images from review (Set → O(1) membership per image)
-      const deleteSet = new Set(imagesToDelete);
-      review.images = review.images.filter((img) => !deleteSet.has(img.publicId));
+    // Delete specified images from Cloudinary — only images that actually
+    // belong to this review, never arbitrary publicIds supplied by a client.
+    if (Array.isArray(imagesToDelete) && imagesToDelete.length > 0) {
+      const ownedIds = new Set(review.images.map((img) => img.publicId).filter(Boolean));
+      const deleteSet = new Set(imagesToDelete.filter((id) => ownedIds.has(id)));
+      if (deleteSet.size > 0) {
+        await deleteReviewImages([...deleteSet]);
+        review.images = review.images.filter((img) => !deleteSet.has(img.publicId));
+      }
     }
 
     // Upload new images if provided
@@ -303,7 +309,8 @@ router.put("/:reviewId", protect, async (req, res) => {
     if (comment) review.comment = comment.trim();
 
     await review.save();
-    await review.populate("user", "username email");
+    await recalculateProductRating(review.product);
+    await review.populate("user", "username");
 
     res.json({
       success: true,
@@ -348,7 +355,9 @@ router.delete("/:reviewId", protect, async (req, res) => {
       await deleteReviewImages(review.images.map((image) => image.publicId));
     }
 
+    const productId = review.product;
     await Review.findByIdAndDelete(reviewId);
+    await recalculateProductRating(productId);
 
     res.json({
       success: true,
@@ -508,6 +517,7 @@ router.put("/:reviewId/moderate", protect, isAdmin, async (req, res) => {
 
     if (!review) return res.status(404).json({ success: false, error: "Review not found" });
 
+    await recalculateProductRating(review.product);
     res.json({ success: true, review });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });

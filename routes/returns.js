@@ -7,6 +7,7 @@ const { body, validationResult } = require("express-validator");
 const multer = require("multer");
 const cloudinary = require("cloudinary").v2;
 const { CloudinaryStorage } = require("multer-storage-cloudinary");
+const { RETURN_WINDOW_DAYS, daysSinceDelivery } = require("../utils/returnsWindow");
 
 // Configure Cloudinary storage
 const storage = new CloudinaryStorage({
@@ -19,7 +20,15 @@ const storage = new CloudinaryStorage({
   },
 });
 
-const upload = multer({ storage });
+const upload = multer({
+  storage,
+  limits: { fileSize: 5 * 1024 * 1024, files: 5 }, // 5 MB/photo, matches the storefront
+  fileFilter: (_req, file, cb) => {
+    const allowed = ["image/jpeg", "image/png", "image/webp", "image/gif"];
+    if (allowed.includes(file.mimetype)) cb(null, true);
+    else cb(new Error(`Unsupported file type: ${file.mimetype}. Allowed: JPEG, PNG, WebP, GIF.`), false);
+  },
+});
 
 // Get user's return requests (authenticated)
 router.get("/", protect, async (req, res) => {
@@ -74,9 +83,11 @@ router.get("/:id", protect, async (req, res) => {
       });
     }
 
-    // Check if user is authorized
+    // Check if user is authorized. userId is populated, so compare the
+    // populated document's _id (its toString() is not the raw id).
+    const ownerId = returnRequest.userId?._id || returnRequest.userId;
     if (
-      returnRequest.userId.toString() !== req.user._id.toString() &&
+      String(ownerId) !== String(req.user._id) &&
       !req.user.isAdmin
     ) {
       return res.status(403).json({
@@ -158,15 +169,12 @@ router.post(
         });
       }
 
-      // Check 3-day return window from delivery date
+      // Advertised 7-day return window from delivery date
       const deliveredAt = order.deliveredAt || order.updatedAt;
-      const daysSinceDelivery = Math.floor(
-        (Date.now() - new Date(deliveredAt)) / (1000 * 60 * 60 * 24),
-      );
-      if (daysSinceDelivery > 3) {
+      if (daysSinceDelivery(deliveredAt) > RETURN_WINDOW_DAYS) {
         return res.status(400).json({
           success: false,
-          error: "Return window expired (3 days after delivery)",
+          error: `Return window expired (${RETURN_WINDOW_DAYS} days after delivery)`,
         });
       }
 

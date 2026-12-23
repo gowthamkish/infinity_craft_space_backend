@@ -7,6 +7,7 @@ const { SECURITY_QUESTIONS, FAKE_QUESTION_INDICES } = require("../utils/security
 const VERIFICATION_EXPIRY_MS = 10 * 60 * 1000; // 10 minutes
 const RESET_EXPIRY_MS = 15 * 60 * 1000;        // 15 minutes
 const MAX_VERIFY_ATTEMPTS = 3;
+const MIN_SECURITY_ANSWER_LENGTH = 4;
 
 // SHA-256 hash of the raw token — safe to use for DB lookup since the token
 // has 256-bit entropy (unlike passwords which need bcrypt).
@@ -306,7 +307,7 @@ const resetPassword = async (req, res) => {
 // with select:false fields.
 // ─────────────────────────────────────────────────────────────────────────────
 const setupSecurityQuestions = async (req, res) => {
-  const { questions } = req.body;
+  const { questions, currentPassword } = req.body;
   const ip = req.ip;
   const ua = req.headers["user-agent"];
 
@@ -324,8 +325,8 @@ const setupSecurityQuestions = async (req, res) => {
     ) {
       return res.status(400).json({ success: false, error: "Invalid question selection." });
     }
-    if (!q.answer || typeof q.answer !== "string" || q.answer.trim().length < 2) {
-      return res.status(400).json({ success: false, error: "Each answer must be at least 2 characters." });
+    if (!q.answer || typeof q.answer !== "string" || q.answer.trim().length < MIN_SECURITY_ANSWER_LENGTH) {
+      return res.status(400).json({ success: false, error: `Each answer must be at least ${MIN_SECURITY_ANSWER_LENGTH} characters.` });
     }
   }
 
@@ -334,6 +335,26 @@ const setupSecurityQuestions = async (req, res) => {
   }
 
   try {
+    // Changing existing recovery questions requires the current password, so
+    // a hijacked session alone cannot take over account recovery. First-time
+    // setup (legacy accounts without questions) only needs the session.
+    const existing = await User.findById(req.user._id)
+      .select("password hasSecurityQuestions")
+      .lean();
+    if (existing?.hasSecurityQuestions) {
+      if (!currentPassword || typeof currentPassword !== "string") {
+        return res.status(400).json({
+          success: false,
+          error: "Enter your current password to change your security questions.",
+          code: "CURRENT_PASSWORD_REQUIRED",
+        });
+      }
+      const passwordOk = await bcrypt.compare(currentPassword, existing.password || "");
+      if (!passwordOk) {
+        return res.status(401).json({ success: false, error: "Current password is incorrect." });
+      }
+    }
+
     const hashedQuestions = await Promise.all(
       chosen.map(async (q) => ({
         questionIndex: q.questionIndex,

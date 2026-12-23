@@ -39,16 +39,48 @@ const upload = multer({
   }
 });
 
+const MAX_BASE64_IMAGE_BYTES = 10 * 1024 * 1024; // matches the admin UI's 10 MB/file cap
+const ALLOWED_IMAGE_MIME = ["image/jpeg", "image/png", "image/webp", "image/gif"];
+
+/**
+ * Validate a base64 image (data URL or plain base64, assumed JPEG for the
+ * legacy plain form). Returns { dataUrl, mime, bytes } or throws with a
+ * customer-safe message. Decoded size is estimated from the base64 length
+ * so we never allocate the decoded buffer just to measure it.
+ */
+function validateBase64Image(input) {
+  if (typeof input !== "string" || input.length < 100) {
+    throw new Error("Invalid image data");
+  }
+  let mime = "image/jpeg";
+  let payload = input.trim();
+  const match = payload.match(/^data:([^;,]+);base64,(.*)$/s);
+  if (match) {
+    mime = match[1].toLowerCase();
+    payload = match[2].replace(/\s/g, "");
+    if (!ALLOWED_IMAGE_MIME.includes(mime)) {
+      throw new Error(`Unsupported image type: ${mime}. Allowed: JPEG, PNG, WebP, GIF.`);
+    }
+  }
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(payload)) {
+    throw new Error("Invalid image data");
+  }
+  const padding = payload.endsWith("==") ? 2 : payload.endsWith("=") ? 1 : 0;
+  const bytes = Math.floor((payload.length * 3) / 4) - padding;
+  if (bytes > MAX_BASE64_IMAGE_BYTES) {
+    throw new Error("Image is too large. Maximum size is 10 MB per image.");
+  }
+  return { dataUrl: `data:${mime};base64,${payload}`, mime, bytes };
+}
+
 // Upload multiple images from base64 array
 const uploadMultipleBase64Images = async (imageArray, options = {}) => {
+  if (!Array.isArray(imageArray) || imageArray.length > 10) {
+    throw new Error("A maximum of 10 images can be uploaded at once");
+  }
   try {
     const uploadPromises = imageArray.map(async (imageData, index) => {
-      let base64Data = imageData.base64 || imageData;
-      
-      // Handle both data URL and plain base64 formats
-      if (base64Data && !base64Data.includes('data:image')) {
-        base64Data = `data:image/jpeg;base64,${base64Data}`;
-      }
+      const { dataUrl: base64Data } = validateBase64Image(imageData.base64 || imageData.data || imageData);
       
       const uploadOptions = {
         folder: 'infinity_craft_products',
@@ -95,14 +127,7 @@ const deleteMultipleImages = async (publicIds) => {
 // Upload image from base64 string
 const uploadBase64Image = async (base64String, options = {}) => {
   try {
-    // Handle both data URL and plain base64 formats
-    let base64Data = base64String;
-    if (base64String.includes('data:image')) {
-      base64Data = base64String;
-    } else {
-      // If it's plain base64, add data URL prefix
-      base64Data = `data:image/jpeg;base64,${base64String}`;
-    }
+    const { dataUrl: base64Data } = validateBase64Image(base64String);
     
     const uploadOptions = {
       folder: 'infinity_craft_products',
@@ -146,5 +171,7 @@ module.exports = {
   uploadBase64Image,
   uploadMultipleBase64Images,
   deleteImage,
-  deleteMultipleImages
+  deleteMultipleImages,
+  validateBase64Image,
+  MAX_BASE64_IMAGE_BYTES
 };

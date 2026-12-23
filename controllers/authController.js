@@ -5,6 +5,17 @@ const { issueTokens, revokeRefreshToken, setAuthCookies, clearAuthCookies } = re
 const { SECURITY_QUESTIONS } = require("../utils/securityQuestions");
 
 const normaliseAnswer = (str) => str.trim().toLowerCase().replace(/\s+/g, " ");
+const MIN_SECURITY_ANSWER_LENGTH = 4;
+// Compared against when the email is unknown so login timing does not
+// reveal whether an account exists. Generated lazily once, cost 12 to
+// match real password hashes; it is not a real credential.
+let dummyHashPromise = null;
+const getDummyPasswordHash = () => {
+  if (!dummyHashPromise) {
+    dummyHashPromise = bcrypt.hash(`dummy-${Date.now()}-${Math.random()}`, 12);
+  }
+  return dummyHashPromise;
+};
 
 const register = async (req, res) => {
   try {
@@ -20,8 +31,8 @@ const register = async (req, res) => {
       if (typeof q.questionIndex !== "number" || q.questionIndex < 0 || q.questionIndex >= SECURITY_QUESTIONS.length) {
         return res.status(400).json({ error: "Invalid security question selection." });
       }
-      if (!q.answer || typeof q.answer !== "string" || q.answer.trim().length < 2) {
-        return res.status(400).json({ error: "Each security answer must be at least 2 characters." });
+      if (!q.answer || typeof q.answer !== "string" || q.answer.trim().length < MIN_SECURITY_ANSWER_LENGTH) {
+        return res.status(400).json({ error: `Each security answer must be at least ${MIN_SECURITY_ANSWER_LENGTH} characters.` });
       }
     }
     if (new Set(chosen.map((q) => q.questionIndex)).size !== chosen.length) {
@@ -86,6 +97,8 @@ const login = async (req, res) => {
     const user = await User.findOne({ email: req.body.email });
 
     if (!user) {
+      // Spend the same bcrypt time as a real comparison (enumeration defence).
+      await bcrypt.compare(String(plainPassword || ""), await getDummyPasswordHash()).catch(() => false);
       return res.status(400).json({ error: "Invalid email or password" });
     }
 
