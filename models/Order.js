@@ -16,10 +16,46 @@ const TimelineEventSchema = new mongoose.Schema(
 
 const OrderSchema = new mongoose.Schema(
   {
+    // Registered customer, or null for a guest order (see guestContact).
+    // Exactly one of the two must be present — enforced by the conditional
+    // `required` rules here and on guestContact below.
     userId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
-      required: true,
+      default: null,
+      required: function () {
+        return !this.guestContact?.email;
+      },
+    },
+    // Guest checkout contact (name/email/phone as entered at checkout,
+    // phone normalised to 10 digits). Null/absent on registered orders.
+    guestContact: {
+      name: {
+        type: String,
+        trim: true,
+        maxlength: 100,
+        required: function () {
+          return !this.userId;
+        },
+      },
+      email: {
+        type: String,
+        trim: true,
+        lowercase: true,
+        maxlength: 254,
+        match: /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/,
+        required: function () {
+          return !this.userId;
+        },
+      },
+      phone: {
+        type: String,
+        trim: true,
+        match: /^[0-9]{10}$/,
+        required: function () {
+          return !this.userId;
+        },
+      },
     },
     items: [
       {
@@ -178,5 +214,9 @@ OrderSchema.index({ "shiprocket.awbCode": 1 });
 OrderSchema.index({ "shiprocket.shipmentId": 1 });
 OrderSchema.index({ createdAt: -1 }); // Admin date-range scans
 OrderSchema.index({ userId: 1, "statusNotice.status": 1 }, { sparse: true }); // unseen status changes per customer
+OrderSchema.index(
+  { "guestContact.email": 1, createdAt: -1 },
+  { partialFilterExpression: { "guestContact.email": { $type: "string" } } },
+); // guest coupon limits / admin lookup by email
 
 module.exports = mongoose.model("Order", OrderSchema);

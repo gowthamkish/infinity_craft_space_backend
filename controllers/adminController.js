@@ -196,6 +196,8 @@ const getAllOrders = async (req, res) => {
     const cached = await cache.get("admin:all_orders");
     if (cached) return res.json(cached);
 
+    // Guest orders have userId: null and carry guestContact { name, email,
+    // phone } instead — the admin UI should display that when userId is null.
     const orders = await Order.find({})
       .populate("userId", "username email isAdmin")
       .sort({ createdAt: -1 })
@@ -306,7 +308,12 @@ const getAnalyticsSummary = async (req, res) => {
       recentOrders: recentOrders.map((order) => ({
         _id: order._id,
         orderId: order.razorpayOrderId || order._id,
-        customer: order.userId?.username || order.userId?.email || "Guest",
+        customer:
+          order.userId?.username || order.userId?.email ||
+          order.guestContact?.name || order.guestContact?.email || "Guest",
+        customerEmail: order.userId?.email || order.guestContact?.email || null,
+        customerPhone: order.guestContact?.phone || order.shippingAddress?.phone || null,
+        isGuest: !order.userId,
         total: order.totalAmount,
         status: order.status,
         date: order.createdAt,

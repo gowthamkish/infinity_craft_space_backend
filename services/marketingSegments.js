@@ -45,6 +45,7 @@ async function loadData({ categories = [], productIds = [] } = {}) {
 
   const byUser = new Map(); // userId -> { orders: n, last: Date, phone, matched: bool }
   for (const o of orders) {
+    if (!o.userId) continue; // guest orders: no account, no marketing consent on file
     const id = String(o.userId);
     const u = byUser.get(id) || { orders: 0, last: null, phone: o.shippingAddress?.phone || "", matched: false };
     u.orders++;

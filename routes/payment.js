@@ -3,13 +3,19 @@ const router = express.Router();
 const Razorpay = require("razorpay");
 const crypto = require("crypto");
 const mongoose = require("mongoose");
-const { strictLimiter } = require("../middlewares/rateLimiter");
+const { strictLimiter, guestCheckoutLimiter } = require("../middlewares/rateLimiter");
 const Order = require("../models/Order");
 const Cart = require("../models/Cart");
 const Product = require("../models/Product");
 const User = require("../models/User");
 const Notification = require("../models/Notification");
-const { protect } = require("../middlewares/authMiddleware");
+const { protect, optionalAuth } = require("../middlewares/authMiddleware");
+const {
+  parseGuestDetails,
+  validateGuestShippingAddress,
+  customerContactForOrder,
+  serializeOrderForCustomer,
+} = require("../utils/guestCheckout");
 // const shiprocket = require("../services/shiprocketService"); // COMMENTED OUT — Shiprocket will be re-enabled in future
 const { enqueueEmail } = require("../utils/emailQueue");
 const { sendOrderConfirmation, sendAdminNewOrderEmail, getLastEmailError } = require("../utils/emailService");
@@ -39,10 +45,37 @@ function getRazorpay() {
 // server-calculated shipping fee. The client's `amount` / `shippingCost` /
 // product snapshots are never trusted (they used to be, which allowed paying
 // ₹1 for any cart).
-router.post("/", protect, async (req, res) => {
+//
+// Who is buying: a valid access token → registered checkout, exactly as
+// before. No (valid) token + guest details { guest: { name, email, phone } }
+// → guest checkout through this same pricing/stock/coupon path. Neither →
+// 401 (so the frontend's token-refresh flow still triggers for a signed-in
+// customer whose access token merely expired); guest details present but
+// invalid → 400 with per-field errors. CSRF is unchanged: the frontend
+// attaches its X-CSRF-Token header whether or not the customer is signed in.
+router.post("/", optionalAuth, guestCheckoutLimiter, async (req, res) => {
   try {
     const { shippingAddress, items, shippingCourierId = null, couponCode = null } = req.body;
-    const userId = req.user._id;
+    const userId = req.user?._id || null;
+
+    let guest = null;
+    if (!userId) {
+      const parsed = parseGuestDetails(req.body);
+      if (!parsed.provided) {
+        return res.status(401).json({
+          success: false,
+          message: "Please log in or provide your name, email and phone to check out as a guest",
+        });
+      }
+      if (parsed.errors.length) {
+        return res.status(400).json({
+          success: false,
+          message: parsed.errors[0].message,
+          errors: parsed.errors,
+        });
+      }
+      guest = parsed.guest;
+    }
 
     // ── 1. Normalise requested lines: [{ productId, quantity }] (dupes merged) ──
     let requested;
@@ -53,6 +86,9 @@ router.post("/", protect, async (req, res) => {
         stringSize: parseStringSize(item.stringSize ?? item.selectedStringSize),
         customNote: String(item.customNote || "").trim().slice(0, 1000),
       }));
+    } else if (guest) {
+      // Guests have no server-side cart — their items must come in the request
+      requested = [];
     } else {
       // No items sent — fall back to the user's server-side cart
       const cart = await Cart.findOne({ userId }).lean();
@@ -153,27 +189,42 @@ router.post("/", protect, async (req, res) => {
       });
     }
 
-    // ── 3. Shipping address (defaults kept for backwards compatibility) ──
-    const finalShippingAddress = shippingAddress
-      ? {
-          street: String(shippingAddress.street || "").trim() || "Address not provided",
-          city: String(shippingAddress.city || "").trim() || "City not provided",
-          state: String(shippingAddress.state || "").trim() || "State not provided",
-          country:
-            String(shippingAddress.country || "India")
-              .replace(/\s*\(.*?\)\s*/g, "")
-              .trim() || "India",
-          zipCode: String(shippingAddress.zipCode || "000000").trim(),
-          phone: String(shippingAddress.phone || "").trim(),
-        }
-      : {
-          street: "Address not provided",
-          city: "City not provided",
-          state: "State not provided",
-          country: "India",
-          zipCode: "000000",
-          phone: "",
-        };
+    // ── 3. Shipping address ──
+    // Guests: must be complete and valid (no account to fall back on).
+    // Registered: historical defaults kept for backwards compatibility.
+    let finalShippingAddress;
+    if (guest) {
+      const checked = validateGuestShippingAddress(shippingAddress, guest);
+      if (checked.errors.length) {
+        return res.status(400).json({
+          success: false,
+          message: checked.errors[0].message,
+          errors: checked.errors,
+        });
+      }
+      finalShippingAddress = checked.address;
+    } else {
+      finalShippingAddress = shippingAddress
+        ? {
+            street: String(shippingAddress.street || "").trim() || "Address not provided",
+            city: String(shippingAddress.city || "").trim() || "City not provided",
+            state: String(shippingAddress.state || "").trim() || "State not provided",
+            country:
+              String(shippingAddress.country || "India")
+                .replace(/\s*\(.*?\)\s*/g, "")
+                .trim() || "India",
+            zipCode: String(shippingAddress.zipCode || "000000").trim(),
+            phone: String(shippingAddress.phone || "").trim(),
+          }
+        : {
+            street: "Address not provided",
+            city: "City not provided",
+            state: "State not provided",
+            country: "India",
+            zipCode: "000000",
+            phone: "",
+          };
+    }
 
     // ── 4. Server-calculated totals ──
     const calculatedSubtotal = orderItems.reduce((sum, i) => sum + i.totalPrice, 0);
@@ -183,7 +234,7 @@ router.post("/", protect, async (req, res) => {
     if (couponCode) {
       try {
         const { coupon, discount: amount } = await evaluateCoupon({
-          code: couponCode, subtotal: calculatedSubtotal, userId,
+          code: couponCode, subtotal: calculatedSubtotal, userId, guestEmail: guest?.email || null,
         });
         discount = { code: coupon.code, type: coupon.discountType, amount };
       } catch (err) {
@@ -247,6 +298,7 @@ router.post("/", protect, async (req, res) => {
     // Razorpay succeeded — now persist the order
     const order = new Order({
       userId,
+      ...(guest ? { guestContact: guest } : {}),
       items: orderItems,
       subtotal: calculatedSubtotal,
       shipping: shippingCost,
@@ -273,7 +325,17 @@ router.post("/", protect, async (req, res) => {
         discount: discount.amount,
         couponCode: discount.code,
         currency: "INR",
+        isGuest: !!guest,
       },
+      // For the Razorpay checkout modal's prefill (guest details, or the
+      // signed-in customer's account details)
+      prefill: guest
+        ? { name: guest.name, email: guest.email, contact: guest.phone }
+        : {
+            name: req.user.username || "",
+            email: req.user.email || "",
+            contact: finalShippingAddress.phone || "",
+          },
       razorpayKeyId: process.env.RAZORPAY_KEY_ID,
     });
   } catch (error) {
@@ -301,26 +363,36 @@ class PaymentError extends Error {
 function runPostPaymentActions(confirmedOrder) {
   setImmediate(async () => {
     try {
-      await Cart.findOneAndDelete({ userId: confirmedOrder.userId });
+      const isGuest = !confirmedOrder.userId;
+      if (!isGuest) await Cart.findOneAndDelete({ userId: confirmedOrder.userId });
 
       await Notification.create({
         type: "order",
         message: `New order received: #${confirmedOrder._id.toString().slice(-6).toUpperCase()}`,
         orderId: confirmedOrder._id,
         read: false,
-        meta: { userId: confirmedOrder.userId, totalAmount: confirmedOrder.totalAmount },
+        meta: {
+          userId: confirmedOrder.userId || null,
+          totalAmount: confirmedOrder.totalAmount,
+          ...(isGuest
+            ? { guestName: confirmedOrder.guestContact?.name, guestEmail: confirmedOrder.guestContact?.email }
+            : {}),
+        },
       });
 
-      const user = await User.findById(confirmedOrder.userId).lean();
+      const user = isGuest ? null : await User.findById(confirmedOrder.userId).lean();
+      // Same contact shape for guests and registered customers, so the
+      // confirmation email, shop email and WhatsApp below need no branch.
+      const customer = customerContactForOrder(confirmedOrder, user);
       // Customer confirmation + full order details to the shop inbox (SHOP_EMAIL)
-      if (user?.email) {
+      if (customer.email) {
         enqueueEmail(async () => {
-          const ok = await sendOrderConfirmation(confirmedOrder, user);
+          const ok = await sendOrderConfirmation(confirmedOrder, customer);
           if (ok) await Order.updateOne({ _id: confirmedOrder._id }, { $set: { "emailsSent.orderConfirmation": true } });
         });
       }
       enqueueEmail(async () => {
-        const ok = await sendAdminNewOrderEmail(confirmedOrder, user);
+        const ok = await sendAdminNewOrderEmail(confirmedOrder, customer);
         if (!ok) {
           const reason = getLastEmailError() || "unknown error";
           console.error(`[Email] Shop new-order email failed for ${confirmedOrder._id}: ${reason}`);
@@ -334,12 +406,14 @@ function runPostPaymentActions(confirmedOrder) {
         }
       });
 
-      notifyAdminNewOrder(confirmedOrder, user).catch((e) =>
+      notifyAdminNewOrder(confirmedOrder, customer).catch((e) =>
         console.error("[WhatsApp] Admin notification error:", e.message),
       );
 
-      const { pushOrderUpdate } = require("../routes/sse");
-      pushOrderUpdate(confirmedOrder.userId.toString(), confirmedOrder);
+      if (!isGuest) {
+        const { pushOrderUpdate } = require("../routes/sse");
+        pushOrderUpdate(confirmedOrder.userId.toString(), confirmedOrder);
+      }
     } catch (postErr) {
       console.error("[Payment] Post-payment action failed:", postErr.message);
       Notification.create({
@@ -358,7 +432,11 @@ function runPostPaymentActions(confirmedOrder) {
  *
  * Guards:
  *  - the Razorpay order id must be the one WE created for this order
- *  - (checkout flow) the order must belong to the caller
+ *  - (checkout flow) the order must belong to the caller: a signed-in
+ *    customer can only confirm their own orders, and an unauthenticated
+ *    (guest) verification can only confirm guest orders. The webhook passes
+ *    neither restriction — its signature is the authentication, and it must
+ *    finalise guest and registered orders alike.
  *  - the amount Razorpay actually captured must equal the order total
  *  - atomic "claim": only one concurrent caller can flip paymentStatus to
  *    completed, so stock is deducted exactly once
@@ -366,7 +444,7 @@ function runPostPaymentActions(confirmedOrder) {
  * @returns {{ order, alreadyConfirmed: boolean }}
  */
 async function confirmOrderPayment({
-  orderId, userId, razorpayOrderId, razorpayPaymentId, razorpaySignature = null, paymentEntity = null,
+  orderId, userId, guestOnly = false, razorpayOrderId, razorpayPaymentId, razorpaySignature = null, paymentEntity = null,
 }) {
   const query = { razorpayOrderId };
   if (orderId) {
@@ -374,6 +452,7 @@ async function confirmOrderPayment({
     query._id = orderId;
   }
   if (userId) query.userId = userId;
+  else if (guestOnly) query.userId = null;
 
   const existing = await Order.findOne(query);
   if (!existing) throw new PaymentError(404, "Order not found");
@@ -472,8 +551,12 @@ async function confirmOrderPayment({
   }
 }
 
-// Verify payment — called by the browser after Razorpay checkout succeeds
-router.post("/verify-payment", protect, strictLimiter, async (req, res) => {
+// Verify payment — called by the browser after Razorpay checkout succeeds.
+// Signed-in customers confirm their own orders; guests confirm guest orders.
+// Either way the Razorpay signature is the proof of payment: it is an HMAC
+// over the order/payment ids with our key secret, so only Razorpay (and the
+// buyer it handed the signature to) can produce a valid one.
+router.post("/verify-payment", optionalAuth, guestCheckoutLimiter, strictLimiter, async (req, res) => {
   try {
     const { razorpayOrderId, razorpayPaymentId, razorpaySignature, orderId } = req.body;
 
@@ -492,13 +575,14 @@ router.post("/verify-payment", protect, strictLimiter, async (req, res) => {
 
     if (!safeEqualHex(expectedSignature, razorpaySignature)) {
       // Never echo the expected signature back, and never mutate an order on a bad signature.
-      console.warn("[Payment] Signature mismatch", { orderId, user: String(req.user._id) });
+      console.warn("[Payment] Signature mismatch", { orderId, user: req.user ? String(req.user._id) : "guest" });
       return res.status(400).json({ success: false, message: "Payment verification failed" });
     }
 
     const { order, alreadyConfirmed } = await confirmOrderPayment({
       orderId,
-      userId: req.user._id,
+      userId: req.user?._id || null,
+      guestOnly: !req.user,
       razorpayOrderId,
       razorpayPaymentId,
       razorpaySignature,
@@ -507,7 +591,10 @@ router.post("/verify-payment", protect, strictLimiter, async (req, res) => {
     res.json({
       success: true,
       message: alreadyConfirmed ? "Payment already verified" : "Payment verified successfully",
-      order,
+      // Everything the confirmation screen needs (id, items, totals,
+      // address, guest contact, status, dates) — a guest has no account
+      // page to fetch it from later.
+      order: serializeOrderForCustomer(order),
     });
   } catch (error) {
     if (error instanceof PaymentError) {
@@ -573,14 +660,15 @@ router.get("/order/:orderId", protect, async (req, res) => {
     }
     const order = await Order.findById(req.params.orderId)
       .populate("items.productId")
-      .populate("userId", "name email");
+      .populate("userId", "username email");
 
     if (!order) {
       return res.status(404).json({ message: "Order not found" });
     }
 
-    // Check if user owns this order
-    if (order.userId._id.toString() !== req.user._id.toString()) {
+    // Check if user owns this order (guest orders have no owner account —
+    // guests use the tracking lookup in routes/shipping.js instead)
+    if (!order.userId || order.userId._id.toString() !== req.user._id.toString()) {
       return res.status(403).json({ message: "Access denied" });
     }
 
@@ -611,6 +699,9 @@ router.get("/orders", protect, async (req, res) => {
 
 // Handle payment failure — only the order's owner can cancel it, and only while
 // it is still unpaid (a confirmed/paid order can never be cancelled from here).
+// Deliberately stays login-only: no new unauthenticated mutation for guests.
+// An unpaid guest order left "pending" holds no stock and no coupon use, and
+// the webhook still finalises it if the payment actually went through.
 router.post("/payment-failed", protect, async (req, res) => {
   try {
     const { orderId } = req.body;

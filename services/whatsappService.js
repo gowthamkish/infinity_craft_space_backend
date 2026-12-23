@@ -294,8 +294,9 @@ async function notifyAdminNewOrder(order, user) {
   }
 
   const shortId = order._id.toString().slice(-6).toUpperCase();
-  const customerName = user?.username || user?.name || "Customer";
-  const customerPhone = order.shippingAddress?.phone || user?.phone || "N/A";
+  // Guest orders: name/phone come from the guest contact
+  const customerName = user?.username || user?.name || order.guestContact?.name || "Customer";
+  const customerPhone = order.shippingAddress?.phone || user?.phone || order.guestContact?.phone || "N/A";
   const products = order.items
     .map((i) => `${i.product?.name || "Product"} ×${i.quantity}`)
     .join(", ");
@@ -331,14 +332,14 @@ async function notifyCustomerStatusChange(order, user, newStatus) {
   const templateKey = STATUS_TEMPLATE_MAP[newStatus];
   if (!templateKey) return; // No template for this status (e.g. "pending")
 
-  const phone = order.shippingAddress?.phone || user?.phone;
+  const phone = order.shippingAddress?.phone || user?.phone || order.guestContact?.phone;
   if (!phone) {
-    console.warn(`[WhatsApp] No phone for user ${user?._id} — skipping customer notification`);
+    console.warn(`[WhatsApp] No phone for order ${order._id} — skipping customer notification`);
     return;
   }
 
   const shortId = order._id.toString().slice(-6).toUpperCase();
-  const customerName = user?.username || user?.name || "Customer";
+  const customerName = user?.username || user?.name || order.guestContact?.name || "Customer";
   const eta = order.estimatedDelivery
     ? new Date(order.estimatedDelivery).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium" })
     : "2–5 business days";

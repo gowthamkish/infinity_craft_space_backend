@@ -154,7 +154,8 @@ router.post(
         });
       }
 
-      if (order.userId.toString() !== req.user._id.toString()) {
+      // Guest orders (no userId) can't be returned online — via support/admin
+      if (!order.userId || order.userId.toString() !== req.user._id.toString()) {
         return res.status(403).json({
           success: false,
           error: "Unauthorized",

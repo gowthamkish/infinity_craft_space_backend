@@ -634,7 +634,7 @@ async function toolInitiateReturn({ orderId, items, reason, returnType, reasonDe
 
   const order = await Order.findById(orderId).lean();
   if (!order) return { success: false, message: "Order not found." };
-  if (order.userId.toString() !== userId.toString()) return { success: false, message: "This order doesn't belong to your account." };
+  if (!order.userId || order.userId.toString() !== userId.toString()) return { success: false, message: "This order doesn't belong to your account." };
   if (order.status !== "delivered") return { success: false, message: `Only delivered orders can be returned. This order is currently **${order.status}**.` };
 
   const deliveredAt = order.deliveredAt || order.updatedAt;

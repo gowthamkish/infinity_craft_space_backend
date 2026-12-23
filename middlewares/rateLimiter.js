@@ -120,6 +120,41 @@ const chatLimiter = rateLimit({
   legacyHeaders: false,
 });
 
+// Guest checkout limiter — unauthenticated order creation / payment
+// verification, 20 requests per 15 minutes per IP (a purchase uses 2:
+// create + verify, plus retries after a dismissed Razorpay modal).
+// Signed-in customers are skipped: they are already covered by strictLimiter
+// on /api/payment and are accountable to an account. Must run AFTER
+// optionalAuth so req.user is known.
+const guestCheckoutLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 20,
+  message: {
+    success: false,
+    error: "Too many checkout attempts, please try again after 15 minutes.",
+    retryAfter: "15 minutes",
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: (req) => !!req.user,
+});
+
+// Guest order-tracking limiter — lookup is by order id + email/phone, so cap
+// guessing at 20 attempts per 15 minutes per IP. Signed-in tracking (own
+// orders only) is skipped. Must run AFTER optionalAuth.
+const guestTrackingLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 20,
+  message: {
+    success: false,
+    error: "Too many tracking attempts, please try again after 15 minutes.",
+    retryAfter: "15 minutes",
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: (req) => !!req.user,
+});
+
 module.exports = {
   apiLimiter,
   authLimiter,
@@ -130,4 +165,6 @@ module.exports = {
   strictLimiter,
   chatLimiter,
   newsletterLimiter,
+  guestCheckoutLimiter,
+  guestTrackingLimiter,
 };
