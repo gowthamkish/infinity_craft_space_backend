@@ -19,14 +19,8 @@ const publicQnA = (doc) => {
 router.get("/product/:productId", async (req, res) => {
   try {
     const { page = 1, limit = 10, sort = "latest" } = req.query;
-
-    const product = await Product.findById(req.params.productId);
-    if (!product) {
-      return res.status(404).json({
-        success: false,
-        error: "Product not found",
-      });
-    }
+    const safeLimit = Math.min(50, Math.max(1, parseInt(limit, 10) || 10));
+    const safePage = Math.max(1, parseInt(page, 10) || 1);
 
     let sortOption = { createdAt: -1 };
     if (sort === "helpful") {
@@ -35,28 +29,42 @@ router.get("/product/:productId", async (req, res) => {
       sortOption = { isPinned: -1, helpful: -1 };
     }
 
-    const qnaList = await QnA.find({
-      product: req.params.productId,
-      isApproved: true,
-    })
-      .populate("user", "username")
-      .populate("answers.user", "username")
-      .limit(limit * 1)
-      .skip((page - 1) * limit)
-      .sort(sortOption);
+    // Existence check, page and count are independent — run them together
+    // (the 404 still wins below) instead of three serial round-trips. The
+    // product itself is never returned, so fetch only its _id.
+    const [product, qnaList, total] = await Promise.all([
+      Product.findById(req.params.productId).select("_id").lean(),
+      QnA.find({
+        product: req.params.productId,
+        isApproved: true,
+      })
+        .populate("user", "username")
+        .populate("answers.user", "username")
+        .limit(safeLimit)
+        .skip((safePage - 1) * safeLimit)
+        .sort(sortOption)
+        .lean(),
+      QnA.countDocuments({
+        product: req.params.productId,
+        isApproved: true,
+      }),
+    ]);
 
-    const total = await QnA.countDocuments({
-      product: req.params.productId,
-      isApproved: true,
-    });
+    if (!product) {
+      return res.status(404).json({
+        success: false,
+        error: "Product not found",
+      });
+    }
 
+    res.set("Cache-Control", "public, max-age=30, stale-while-revalidate=120");
     res.status(200).json({
       success: true,
       data: qnaList.map(publicQnA),
       pagination: {
         total,
-        page: parseInt(page),
-        pages: Math.ceil(total / limit),
+        page: safePage,
+        pages: Math.ceil(total / safeLimit),
       },
     });
   } catch (error) {

@@ -11,6 +11,22 @@ const {
 const listCache = require("../utils/productListCache");
 const { parseProductListQuery } = require("../utils/productListQuery");
 
+// Public catalogue reads are identical for every visitor, so browsers (and any
+// CDN in front of Render) may reuse them briefly instead of re-hitting the API
+// on every navigation. stale-while-revalidate keeps repeat clicks instant
+// while the browser refreshes in the background. The window is short because
+// stock/price edits are not pushed to HTTP caches the way the in-memory list
+// cache is cleared on writes.
+const PUBLIC_CACHE = "public, max-age=30, stale-while-revalidate=120";
+
+// Fields no list consumer reads (storefront cards, home sections, admin table
+// and the admin edit form seeded from the list row were all checked). The
+// detail endpoint still returns them. `description`/`images` stay: the admin
+// table/edit form use them.
+const LIST_EXCLUDE =
+  "-variants -variantTypes -hasVariants -relatedProducts -tags " +
+  "-seoTitle -seoDescription -seoKeywords -bulkDiscounts";
+
 const getAllProducts = async (req, res) => {
   try {
     // Filters (incl. customizable), allow-listed sort and the cache key are
@@ -18,11 +34,12 @@ const getAllProducts = async (req, res) => {
     const { filter, sort, pageNum, limitNum, cacheKey } =
       parseProductListQuery(req.query);
     const cached = cacheKey && listCache.get(cacheKey);
-    if (cached) return res.type("json").send(cached);
+    if (cached) return res.set("Cache-Control", PUBLIC_CACHE).type("json").send(cached);
     const cacheVersion = listCache.version();
 
     const [products, total] = await Promise.all([
       Product.find(filter)
+        .select(LIST_EXCLUDE)
         .sort(sort)
         .skip((pageNum - 1) * limitNum)
         .limit(limitNum)
@@ -39,7 +56,7 @@ const getAllProducts = async (req, res) => {
       products,
     });
     if (cacheKey) listCache.set(cacheKey, body, cacheVersion);
-    res.type("json").send(body);
+    res.set("Cache-Control", PUBLIC_CACHE).type("json").send(body);
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -50,12 +67,21 @@ const getProduct = async (req, res) => {
     // Accept either the ObjectId or the SEO slug (canonical URLs use the slug)
     const { id } = req.params;
     const product = require("mongoose").Types.ObjectId.isValid(id)
-      ? await Product.findById(id)
-      : await Product.findOne({ slug: id });
+      ? await Product.findById(id).lean()
+      : await Product.findOne({ slug: id }).lean();
     // Deactivated products are gone for customers (404, same as missing);
     // admins may still open them, e.g. to edit/reactivate.
     if (!product || (product.isActive === false && !req.user?.isAdmin)) {
       return res.status(404).json({ success: false, error: "Product not found" });
+    }
+    // Only the guest view of an active product is publicly cacheable. An
+    // admin opening a deactivated product must never have that response
+    // stored by a shared/browser cache and replayed to customers, and
+    // signed-in requests keep today's always-fresh behaviour (live stock).
+    if (!req.user && product.isActive !== false) {
+      res.set("Cache-Control", PUBLIC_CACHE);
+    } else if (product.isActive === false) {
+      res.set("Cache-Control", "private, no-store");
     }
     res.json({ success: true, product });
   } catch (err) {
@@ -103,7 +129,9 @@ const checkStock = async (req, res) => {
 
     // Batch-fetch all products in one query
     const productIds = items.map((i) => i.productId).filter(Boolean);
-    const dbProducts = await Product.find({ _id: { $in: productIds } }).lean();
+    const dbProducts = await Product.find({ _id: { $in: productIds } })
+      .select("name stock trackInventory lowStockThreshold")
+      .lean();
     const productMap = Object.fromEntries(dbProducts.map((p) => [String(p._id), p]));
 
     const stockStatus = [];
@@ -152,7 +180,9 @@ const updateStock = async (req, res) => {
 
     // Batch-fetch all products in one query
     const productIds = items.map((i) => i.productId).filter(Boolean);
-    const dbProducts = await Product.find({ _id: { $in: productIds } }).lean();
+    const dbProducts = await Product.find({ _id: { $in: productIds } })
+      .select("name stock trackInventory lowStockThreshold")
+      .lean();
     const productMap = Object.fromEntries(dbProducts.map((p) => [String(p._id), p]));
 
     const results = [];
@@ -206,11 +236,12 @@ const getRecommendations = async (req, res) => {
   try {
     const { id } = req.params;
     const limit = Math.min(parseInt(req.query.limit) || 6, 20);
-    const product = await Product.findById(id);
+    const product = await Product.findById(id).select("_id").lean();
     if (!product) {
       return res.status(404).json({ success: false, error: "Product not found" });
     }
     const recommendations = await getRecommendationsByProductId(id, limit);
+    res.set("Cache-Control", PUBLIC_CACHE);
     res.json({ success: true, count: recommendations.length, data: recommendations });
   } catch (err) {
     console.error("Error fetching recommendations:", err);
@@ -223,6 +254,7 @@ const getPopular = async (req, res) => {
     const limit = Math.min(parseInt(req.query.limit) || 6, 20);
     const minRating = parseFloat(req.query.minRating) || 3.5;
     const products = await getPopularProducts(limit, minRating);
+    res.set("Cache-Control", PUBLIC_CACHE);
     res.json({ success: true, count: products.length, data: products });
   } catch (err) {
     console.error("Error fetching popular products:", err);
@@ -235,6 +267,7 @@ const getTrending = async (req, res) => {
     const limit = Math.min(parseInt(req.query.limit) || 6, 20);
     const days = parseInt(req.query.days) || 30;
     const products = await getTrendingProducts(limit, days);
+    res.set("Cache-Control", PUBLIC_CACHE);
     res.json({ success: true, count: products.length, data: products });
   } catch (err) {
     console.error("Error fetching trending products:", err);
@@ -246,11 +279,12 @@ const getBoughtTogetherProducts = async (req, res) => {
   try {
     const { id } = req.params;
     const limit = Math.min(parseInt(req.query.limit) || 5, 15);
-    const product = await Product.findById(id);
+    const product = await Product.findById(id).select("_id").lean();
     if (!product) {
       return res.status(404).json({ success: false, error: "Product not found" });
     }
     const products = await getBoughtTogether(id, limit);
+    res.set("Cache-Control", PUBLIC_CACHE);
     res.json({ success: true, count: products.length, data: products });
   } catch (err) {
     console.error("Error fetching bought together products:", err);

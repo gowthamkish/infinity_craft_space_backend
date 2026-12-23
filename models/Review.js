@@ -108,6 +108,12 @@ ReviewSchema.index({ status: 1, createdAt: -1 }); // Admin moderation queue
 
 // Static method to calculate average rating for a product
 ReviewSchema.statics.calculateAverageRating = async function (productId) {
+  // Count each star value in the aggregation itself instead of $push-ing
+  // every rating into an array shipped back to Node (this runs on every
+  // product-page load, twice: summary + review list).
+  const starCount = (stars) => ({
+    $sum: { $cond: [{ $eq: ["$rating", stars] }, 1, 0] },
+  });
   const result = await this.aggregate([
     { $match: { product: productId, status: "approved" } },
     {
@@ -115,23 +121,24 @@ ReviewSchema.statics.calculateAverageRating = async function (productId) {
         _id: "$product",
         averageRating: { $avg: "$rating" },
         reviewCount: { $sum: 1 },
-        ratingDistribution: {
-          $push: "$rating",
-        },
+        stars5: starCount(5),
+        stars4: starCount(4),
+        stars3: starCount(3),
+        stars2: starCount(2),
+        stars1: starCount(1),
       },
     },
   ]);
 
   if (result.length > 0) {
-    const { averageRating, reviewCount, ratingDistribution } = result[0];
+    const { averageRating, reviewCount } = result[0];
 
-    // Calculate rating breakdown (1-5 stars)
     const ratingBreakdown = {
-      5: ratingDistribution.filter((r) => r === 5).length,
-      4: ratingDistribution.filter((r) => r === 4).length,
-      3: ratingDistribution.filter((r) => r === 3).length,
-      2: ratingDistribution.filter((r) => r === 2).length,
-      1: ratingDistribution.filter((r) => r === 1).length,
+      5: result[0].stars5,
+      4: result[0].stars4,
+      3: result[0].stars3,
+      2: result[0].stars2,
+      1: result[0].stars1,
     };
 
     return {

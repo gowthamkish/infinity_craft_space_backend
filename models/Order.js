@@ -214,6 +214,9 @@ OrderSchema.index({ "shiprocket.awbCode": 1 });
 OrderSchema.index({ "shiprocket.shipmentId": 1 });
 OrderSchema.index({ createdAt: -1 }); // Admin date-range scans
 OrderSchema.index({ userId: 1, "statusNotice.status": 1 }, { sparse: true }); // unseen status changes per customer
+// "Bought together" and review-eligibility look orders up by contained
+// product; without this they scan the (ever-growing) orders collection.
+OrderSchema.index({ "items.product._id": 1 });
 OrderSchema.index(
   { "guestContact.email": 1, createdAt: -1 },
   { partialFilterExpression: { "guestContact.email": { $type: "string" } } },

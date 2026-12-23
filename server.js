@@ -383,4 +383,9 @@ require("./services/blogAgentScheduler").startScheduler(cron);
 require("./services/seoAgent").startScheduler(cron); // weekly SEO & website-health audit
 
 const PORT = process.env.PORT || 5000;
-app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+const server = app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+// Node's 5s default keep-alive is shorter than the idle timeout of the proxy
+// in front of us on Render, which can hand a request to a socket Node has
+// just closed (client sees a reset and retries). Outlive the proxy instead.
+server.keepAliveTimeout = 65000;
+server.headersTimeout = 66000; // must exceed keepAliveTimeout

@@ -192,6 +192,11 @@ ProductSchema.index({ slug: 1 }, { unique: true, sparse: true });
 ProductSchema.index({ isActive: 1, category: 1, subCategory: 1, price: 1 });
 // Default sort: newest first
 ProductSchema.index({ createdAt: -1 });
+// Recommendation $or branches (utils/recommendations.js): category already
+// leads compound indexes above, but tags/subCategory had no usable index, so
+// those $or clauses fell back to scanning the collection.
+ProductSchema.index({ tags: 1 });
+ProductSchema.index({ subCategory: 1 });
 
 // Auto-generate slug from name before saving
 ProductSchema.pre("save", async function (next) {
