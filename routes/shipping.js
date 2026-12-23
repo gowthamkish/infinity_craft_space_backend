@@ -13,7 +13,9 @@ const mongoose = require("mongoose");
 const Order = require("../models/Order");
 const Product = require("../models/Product");
 const Notification = require("../models/Notification");
-const { protect } = require("../middlewares/authMiddleware");
+const { protect, optionalAuth } = require("../middlewares/authMiddleware");
+const { guestTrackingLimiter } = require("../middlewares/rateLimiter");
+const { guestMatchesOrder, isGuestOrder } = require("../utils/guestCheckout");
 
 const validateObjectId = (res, id) => {
   if (!mongoose.Types.ObjectId.isValid(id)) {
@@ -39,30 +41,58 @@ router.get("/pickup-locations", protect, (_req, res) => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// GET /api/shipping/track/:orderId — returns order timeline (no live Shiprocket call)
+// Order tracking — returns the order timeline (no live Shiprocket call).
+//
+//   GET  /api/shipping/track/:orderId            signed-in owner, as before
+//   GET  /api/shipping/track/:orderId?email=…    guest: order id + the email
+//   GET  /api/shipping/track/:orderId?phone=…    or phone used at checkout
+//   POST /api/shipping/track  { orderId, email } same guest lookup, but the
+//                                                contact detail stays out of
+//                                                URLs/logs (preferred)
+//
+// Guest lookup safety: the full 24-char order id plus an exact email/phone
+// match against that order's guest contact, rate-limited per IP, and every
+// failure (unknown id, wrong email/phone, a registered customer's order)
+// returns the same 404 — there is no oracle for whether an order exists.
 // ─────────────────────────────────────────────────────────────────────────────
-router.get("/track/:orderId", protect, async (req, res) => {
+async function trackOrder(req, res, orderId, contact) {
   try {
-    if (!validateObjectId(res, req.params.orderId)) return;
-    const order = await Order.findById(req.params.orderId).lean();
-    if (!order) return res.status(404).json({ success: false, error: "Order not found" });
-    if (order.userId.toString() !== req.user._id.toString()) {
-      return res.status(403).json({ success: false, error: "Access denied" });
+    if (!validateObjectId(res, orderId)) return;
+    const order = await Order.findById(orderId).lean();
+
+    const isOwner = !!req.user && !!order?.userId &&
+      String(order.userId) === String(req.user._id);
+    // Exact email/phone match also works if the guest has since signed in.
+    const isGuestMatch = guestMatchesOrder(order, contact);
+
+    if (!order || (!isOwner && !isGuestMatch)) {
+      // Signed-in non-owners keep the historical 403; everyone else gets a
+      // uniform 404 so guest lookups can't probe for valid order ids.
+      if (req.user && order) {
+        return res.status(403).json({ success: false, error: "Access denied" });
+      }
+      return res.status(404).json({ success: false, error: "Order not found" });
     }
+
     res.json({
       success: true,
       tracking: null,
       order: {
         _id: order._id,
         status: order.status,
+        paymentStatus: order.paymentStatus,
         timeline: order.timeline,
         createdAt: order.createdAt,
         totalAmount: order.totalAmount,
         subtotal: order.subtotal,
+        discount: order.discount,
         shipping: order.shipping,
         shippingAddress: order.shippingAddress,
         items: order.items,
+        trackingNumber: order.trackingNumber || order.shiprocket?.awbCode || null,
         estimatedDelivery: order.estimatedDelivery,
+        isGuest: isGuestOrder(order),
+        ...(isGuestOrder(order) ? { guestContact: order.guestContact } : {}),
       },
       message: "Live tracking not yet available",
     });
@@ -70,7 +100,15 @@ router.get("/track/:orderId", protect, async (req, res) => {
     console.error("[Shipping] Track error:", err.message);
     res.status(500).json({ success: false, error: "Failed to fetch order details" });
   }
-});
+}
+
+router.get("/track/:orderId", optionalAuth, guestTrackingLimiter, (req, res) =>
+  trackOrder(req, res, req.params.orderId, { email: req.query.email, phone: req.query.phone }),
+);
+
+router.post("/track", optionalAuth, guestTrackingLimiter, (req, res) =>
+  trackOrder(req, res, req.body?.orderId, { email: req.body?.email, phone: req.body?.phone }),
+);
 
 // ─────────────────────────────────────────────────────────────────────────────
 // POST /api/shipping/cancel/:orderId — customer cancels their own order; paid orders are refunded via Razorpay

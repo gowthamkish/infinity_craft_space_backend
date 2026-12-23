@@ -8,6 +8,7 @@ const { releaseCouponUse } = require("../utils/coupons");
 const { attachItemImages } = require("../utils/orderImages");
 const { enqueueEmail } = require("../utils/emailQueue");
 const { sendAdminOrderCancelledEmail } = require("../utils/emailService");
+const { customerContactForOrder } = require("../utils/guestCheckout");
 
 // Customers may cancel a paid order until it is shipped.
 const CUSTOMER_CANCELLABLE = ["confirmed", "processing"];
@@ -91,7 +92,9 @@ const updateOrderStatus = async (req, res) => {
 
     const statusUpdate = { status, updatedAt: new Date() };
     if (status === "delivered") statusUpdate.deliveredAt = new Date();
-    if (status !== oldStatus) {
+    // statusNotice is shown on the customer's next login — guests have no
+    // login, so don't record one for guest orders.
+    if (status !== oldStatus && order.userId) {
       // Remember the change for the customer until they've seen it (they may be offline right now)
       statusUpdate.statusNotice = {
         status,
@@ -149,29 +152,31 @@ const updateOrderStatus = async (req, res) => {
       read: false,
       meta: {
         orderId: order._id,
-        userId: order.userId,
+        userId: order.userId || null,
         previousStatus: oldStatus,
         newStatus: status,
         totalAmount: order.totalAmount,
-        customerEmail: updatedOrder?.userId?.email,
+        customerEmail: updatedOrder?.userId?.email || order.guestContact?.email,
       },
     }).catch((err) => {
       console.error("Failed to create order status notification:", err.message);
     });
 
-    // Push real-time SSE update to the customer
-    try {
-      const { pushOrderUpdate } = require("../routes/sse");
-      pushOrderUpdate(order.userId.toString(), updatedOrder, oldStatus);
-    } catch (sseErr) {
-      console.error("[SSE] pushOrderUpdate failed:", sseErr.message);
+    // Push real-time SSE update to the customer (registered customers only)
+    if (order.userId) {
+      try {
+        const { pushOrderUpdate } = require("../routes/sse");
+        pushOrderUpdate(order.userId.toString(), updatedOrder, oldStatus);
+      } catch (sseErr) {
+        console.error("[SSE] pushOrderUpdate failed:", sseErr.message);
+      }
     }
 
-    // WhatsApp notification to customer
+    // WhatsApp notification to customer (guest orders use the guest phone)
     setImmediate(async () => {
       try {
-        const customer = await User.findById(order.userId).lean();
-        await notifyCustomerStatusChange(updatedOrder, customer, status);
+        const user = order.userId ? await User.findById(order.userId).lean() : null;
+        await notifyCustomerStatusChange(updatedOrder, customerContactForOrder(order, user), status);
       } catch (e) {
         console.error("[WhatsApp] Customer status notification error:", e.message);
       }
@@ -244,9 +249,12 @@ const downloadInvoice = async (req, res) => {
       return res.status(409).json({ success: false, message: "An invoice is only available for confirmed orders" });
     }
 
-    const customer = await User.findById(order.userId).select("username email").lean();
+    // Admins can invoice guest orders too — bill them to the guest contact.
+    const user = order.userId
+      ? await User.findById(order.userId).select("username email").lean()
+      : null;
     const { buildInvoicePdf, invoiceNumber } = require("../utils/invoicePdf");
-    const doc = buildInvoicePdf(order, customer || {});
+    const doc = buildInvoicePdf(order, customerContactForOrder(order, user));
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", `attachment; filename="${invoiceNumber(order)}.pdf"`);
     res.setHeader("Cache-Control", "private, no-store");

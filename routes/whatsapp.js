@@ -137,8 +137,9 @@ router.post("/send-order-status", protect, adminOnly, async (req, res) => {
     const order = await Order.findById(orderId);
     if (!order) return res.status(404).json({ success: false, error: "Order not found" });
 
-    const user = await User.findById(order.userId).lean();
-    await notifyCustomerStatusChange(order, user, status);
+    const user = order.userId ? await User.findById(order.userId).lean() : null;
+    const { customerContactForOrder } = require("../utils/guestCheckout");
+    await notifyCustomerStatusChange(order, customerContactForOrder(order, user), status);
 
     res.json({ success: true, message: `WhatsApp notification triggered for status: ${status}` });
   } catch (err) {

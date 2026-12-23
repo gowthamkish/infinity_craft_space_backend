@@ -68,12 +68,14 @@ function buildInvoicePdf(order, customer = {}) {
   doc.moveTo(L, y).lineTo(R, y).strokeColor(LINE).stroke();
   y += 14;
 
-  // ── Bill to / Ship to ──
+  // ── Bill to / Ship to ── (guest orders bill to the guest contact)
   const a = order.shippingAddress || {};
+  const billedName = customer.username || customer.name || order.guestContact?.name || "Customer";
+  const billedEmail = customer.email || order.guestContact?.email;
   doc.fillColor(EMBER).font("Helvetica-Bold").fontSize(8).text("BILLED / SHIPPED TO", L, y);
-  doc.fillColor(INK).font("Helvetica-Bold").fontSize(10).text(customer.username || "Customer", L, doc.y + 3);
+  doc.fillColor(INK).font("Helvetica-Bold").fontSize(10).text(billedName, L, doc.y + 3);
   doc.font("Helvetica").fontSize(9).fillColor(MUTED);
-  [a.street, [a.city, a.state].filter(Boolean).join(", ") + (a.zipCode ? ` - ${a.zipCode}` : ""), a.country, a.phone && `Phone: ${a.phone}`, customer.email && `Email: ${customer.email}`]
+  [a.street, [a.city, a.state].filter(Boolean).join(", ") + (a.zipCode ? ` - ${a.zipCode}` : ""), a.country, a.phone && `Phone: ${a.phone}`, billedEmail && `Email: ${billedEmail}`]
     .filter(Boolean).forEach((line) => doc.text(line, L, doc.y));
   y = doc.y + 18;
 

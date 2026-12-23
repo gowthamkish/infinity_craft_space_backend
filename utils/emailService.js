@@ -278,19 +278,24 @@ const orderShell = (title, inner) => `
 const orderEmails = {
   customerConfirmation: (order, user) => {
     const frontendUrl = process.env.FRONTEND_URL || "https://www.infinitycraftspace.com";
+    const isGuest = !order.userId;
+    // Guests have no account page — link them to order tracking instead
+    // (order id + the email this was sent to is all they need there).
+    const cta = isGuest
+      ? `<a href="${frontendUrl}/track/${order._id}" style="background:#e8623d;color:#fff;padding:10px 20px;text-decoration:none;border-radius:5px;">Track my order</a>`
+      : `<a href="${frontendUrl}/orders" style="background:#e8623d;color:#fff;padding:10px 20px;text-decoration:none;border-radius:5px;">View my order</a>`;
     return {
       subject: `Order confirmed – #${shortId(order)} | Infinity Craft Space`,
       replyTo: SHOP_EMAIL(),
       html: orderShell("Thank you for your order!", `
-        <p>Hi ${esc(user.username || user.name || "there")},</p>
+        <p>Hi ${esc(user?.username || user?.name || order.guestContact?.name || "there")},</p>
         <p>We've received your payment and your order is confirmed. Here are the details:</p>
         <p><strong>Order:</strong> #${shortId(order)}<br/><strong>Placed on:</strong> ${istTime(order.createdAt)}</p>
         ${itemsTable(order)}
         <h3 style="margin-top:24px;">Shipping to</h3>
         <p>${addressBlock(order)}</p>
-        <p style="margin:24px 0;">
-          <a href="${frontendUrl}/orders" style="background:#e8623d;color:#fff;padding:10px 20px;text-decoration:none;border-radius:5px;">View my order</a>
-        </p>
+        <p style="margin:24px 0;">${cta}</p>
+        ${isGuest ? `<p style="color:#666;font-size:12px;">Keep this email — to track your order you'll need your order ID (${esc(order._id)}) and this email address.</p>` : ""}
         <p style="color:#666;font-size:12px;">We'll let you know when it ships. Questions? Just reply to this email.</p>`),
     };
   },
@@ -298,20 +303,24 @@ const orderEmails = {
   adminNewOrder: (order, user) => {
     const p = order.razorpayPaymentId ? `Razorpay · ${esc(order.razorpayPaymentId)}` : esc(order.paymentMethod || "prepaid");
     const hasCustom = (order.items || []).some((i) => i.customNote);
+    const isGuest = !order.userId;
+    const customerName = user?.username || user?.name || order.guestContact?.name || "Customer";
+    const customerEmail = user?.email || order.guestContact?.email;
+    const customerPhone = order.shippingAddress?.phone || user?.phone || order.guestContact?.phone;
     return {
-      subject: `🛍️ New order #${shortId(order)} – ${inr(order.totalAmount)} – ${user?.username || user?.name || "Customer"}`,
-      ...(user?.email ? { replyTo: user.email } : {}),
+      subject: `🛍️ New order #${shortId(order)} – ${inr(order.totalAmount)} – ${customerName}${isGuest ? " (guest)" : ""}`,
+      ...(customerEmail ? { replyTo: customerEmail } : {}),
       html: orderShell(`New order received${hasCustom ? " · contains customisation" : ""}`, `
         <table style="width:100%;font-size:14px;margin-bottom:16px;">
           <tr><td style="color:#666;width:140px;">Order ID</td><td><strong>#${shortId(order)}</strong> <small style="color:#999;">(${esc(order._id)})</small></td></tr>
           <tr><td style="color:#666;">Placed on</td><td>${istTime(order.createdAt)} IST</td></tr>
           <tr><td style="color:#666;">Payment</td><td>${p} – <strong style="color:#15803d;">Paid</strong></td></tr>
         </table>
-        <h3>Customer</h3>
+        <h3>Customer${isGuest ? " (guest checkout)" : ""}</h3>
         <table style="width:100%;font-size:14px;margin-bottom:16px;">
-          <tr><td style="color:#666;width:140px;">Name</td><td>${esc(user?.username || user?.name || "—")}</td></tr>
-          <tr><td style="color:#666;">Email</td><td>${user?.email ? `<a href="mailto:${esc(user.email)}">${esc(user.email)}</a>` : "—"}</td></tr>
-          <tr><td style="color:#666;">Phone</td><td>${esc(order.shippingAddress?.phone || user?.phone || "—")}</td></tr>
+          <tr><td style="color:#666;width:140px;">Name</td><td>${esc(customerName)}</td></tr>
+          <tr><td style="color:#666;">Email</td><td>${customerEmail ? `<a href="mailto:${esc(customerEmail)}">${esc(customerEmail)}</a>` : "—"}</td></tr>
+          <tr><td style="color:#666;">Phone</td><td>${esc(customerPhone || "—")}</td></tr>
         </table>
         <h3>Ship to</h3>
         <p>${addressBlock(order)}</p>
@@ -345,8 +354,10 @@ const orderEmails = {
 
 // Order-related emails
 exports.sendOrderConfirmation = async (order, user) => {
-  if (!user?.email) return false;
-  return exports.sendEmail(user.email, orderEmails.customerConfirmation(order, user));
+  // Guest orders confirm to the guest email even if no user was passed in
+  const email = user?.email || order.guestContact?.email;
+  if (!email) return false;
+  return exports.sendEmail(email, orderEmails.customerConfirmation(order, user));
 };
 
 /** New paid order → shop inbox (SHOP_EMAIL), with full order + customer details. */
@@ -368,12 +379,12 @@ exports.sendShippingUpdate = async (
     trackingNumber,
     estimatedDelivery,
   );
-  return exports.sendEmail(user.email, template);
+  return exports.sendEmail(user?.email || order.guestContact?.email, template);
 };
 
 exports.sendDeliveryConfirmation = async (order, user) => {
   const template = emailTemplates.deliveryConfirmation(order);
-  return exports.sendEmail(user.email, template);
+  return exports.sendEmail(user?.email || order.guestContact?.email, template);
 };
 
 // Marketing emails

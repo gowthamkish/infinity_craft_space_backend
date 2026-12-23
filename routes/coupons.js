@@ -88,6 +88,8 @@ router.post(
         code: req.body.code,
         subtotal: cartTotal,
         userId: req.user?._id,
+        // Guest checkout: per-customer limits are checked against this email
+        guestEmail: req.user ? null : req.body.guestEmail || req.body.email || req.body.guest?.email || null,
       });
 
       res.status(200).json({

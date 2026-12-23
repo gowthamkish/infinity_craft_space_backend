@@ -142,6 +142,12 @@ function csrfProtect(req, res, next) {
   if (["GET", "HEAD", "OPTIONS"].includes(req.method)) return next();
   // Skip CSRF check for Razorpay webhook (uses signature-based auth) and SSE
   // Login/register have no authenticated session to exploit, so CSRF is not needed.
+  // Guest checkout (POST /api/payment, /verify-payment, /api/shipping/track)
+  // is deliberately NOT skipped: the frontend fetches a CSRF token and sends
+  // X-CSRF-Token on every state-changing request whether or not the customer
+  // is signed in, and the Origin fallback below covers iOS cookie blocking.
+  // Keeping the check means an authed request can never be forged via the
+  // guest path either.
   // More importantly, iOS Safari (ITP) blocks cross-origin cookies, which breaks the
   // double-submit cookie pattern for these first-time calls before any session exists.
   const skipPaths = [

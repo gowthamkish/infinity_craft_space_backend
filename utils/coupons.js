@@ -3,6 +3,7 @@
  * Used by POST /api/coupons/validate (preview in the cart) and POST /api/payment (what is charged).
  */
 const Coupon = require("../models/Coupon");
+const Order = require("../models/Order");
 
 class CouponError extends Error {}
 
@@ -22,10 +23,12 @@ function discountFor(coupon, subtotal) {
 
 /**
  * Looks up and checks a coupon for this cart. Throws CouponError with a customer-facing message.
- * @param {{ code: string, subtotal: number, userId?: any }} args
+ * @param {{ code: string, subtotal: number, userId?: any, guestEmail?: string }} args
+ *   guestEmail identifies a guest customer for per-customer limits (they have
+ *   no account, so their paid orders with this code are counted by email).
  * @returns {Promise<{ coupon: object, discount: number }>}
  */
-async function evaluateCoupon({ code, subtotal, userId = null }) {
+async function evaluateCoupon({ code, subtotal, userId = null, guestEmail = null }) {
   const normalised = String(code || "").trim().toUpperCase();
   if (!normalised) throw new CouponError("Please enter a coupon code");
 
@@ -50,6 +53,18 @@ async function evaluateCoupon({ code, subtotal, userId = null }) {
       throw new CouponError("You have already used this coupon");
     }
   }
+  if (!userId && guestEmail && coupon.maxUsesPerUser) {
+    // Guests have no usedBy entry; count their paid orders that used this
+    // code instead, so "once per customer" still holds for guest checkout.
+    const used = await Order.countDocuments({
+      "guestContact.email": String(guestEmail).trim().toLowerCase(),
+      "discount.code": coupon.code,
+      paymentStatus: "completed",
+    });
+    if (used >= coupon.maxUsesPerUser) {
+      throw new CouponError("You have already used this coupon");
+    }
+  }
 
   return { coupon, discount: discountFor(coupon, subtotal) };
 }
@@ -57,6 +72,13 @@ async function evaluateCoupon({ code, subtotal, userId = null }) {
 /** Records one use of a coupon by a user (call once, when the order is paid). */
 async function recordCouponUse(code, userId, session = null) {
   const opts = session ? { session } : {};
+  if (!userId) {
+    // Guest order: only the global counter moves. Per-guest limits are
+    // enforced from the order itself (see evaluateCoupon), and a shared
+    // { userId: null } usedBy entry would merge every guest into one.
+    await Coupon.updateOne({ code }, { $inc: { useCount: 1 } }, opts);
+    return;
+  }
   const now = new Date();
   const bumped = await Coupon.updateOne(
     { code, "usedBy.userId": userId },
@@ -74,6 +96,10 @@ async function recordCouponUse(code, userId, session = null) {
 
 /** Gives a use back (e.g. the order was cancelled and refunded). */
 async function releaseCouponUse(code, userId) {
+  if (!userId) {
+    await Coupon.updateOne({ code, useCount: { $gt: 0 } }, { $inc: { useCount: -1 } });
+    return;
+  }
   await Coupon.updateOne(
     { code, "usedBy.userId": userId, "usedBy.usedCount": { $gt: 0 } },
     { $inc: { useCount: -1, "usedBy.$.usedCount": -1 } },

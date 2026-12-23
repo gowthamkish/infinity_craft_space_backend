@@ -246,11 +246,18 @@ const optionalAuth = async (req, res, next) => {
   for (const token of candidates) {
     try {
       const decoded = jwt.verify(token, process.env.JWT_SECRET);
-      const user = await User.findById(decoded.id).select("-password");
-      if (user) {
-        req.user = user;
-        break;
-      }
+      // Same validity rules as `protect`: only access tokens count, and a
+      // password change invalidates tokens issued before it. Guest checkout
+      // branches on req.user, so a stale/refresh token must read as "guest",
+      // never as a half-logged-in customer.
+      if (decoded.type && decoded.type !== "access") continue;
+      const user = await User.findById(decoded.id).select(
+        "-password -verificationToken -verificationTokenExpiry -verificationAttempts -resetToken -resetTokenExpiry -previousPasswordHash"
+      );
+      if (!user) continue;
+      if (user.passwordChangedAt && decoded.iat < Math.floor(user.passwordChangedAt.getTime() / 1000)) continue;
+      req.user = user;
+      break;
     } catch (err) {
       /* expired / invalid — try the next one */
     }
