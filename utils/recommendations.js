@@ -17,9 +17,9 @@ const orderByRank = (docs, rankedIds) => {
 // Get recommendations based on category/tags matching
 exports.getRecommendationsByProductId = async (productId, limit = 6) => {
   try {
-    const product = await Product.findById(productId).select(
-      "category tags subCategory",
-    );
+    const product = await Product.findById(productId)
+      .select("category tags subCategory")
+      .lean();
 
     if (!product) {
       return [];
@@ -35,7 +35,8 @@ exports.getRecommendationsByProductId = async (productId, limit = 6) => {
       ],
     })
       .limit(limit)
-      .select("name price images averageRating ratingCount stock");
+      .select("name price images averageRating ratingCount stock")
+      .lean();
 
     return recommendations;
   } catch (error) {
@@ -53,7 +54,8 @@ exports.getPopularProducts = async (limit = 6, minRating = 3.5) => {
     })
       .sort({ averageRating: -1, ratingCount: -1 })
       .limit(limit)
-      .select("name price images averageRating ratingCount stock");
+      .select("name price images averageRating ratingCount stock")
+      .lean();
 
     return products;
   } catch (error) {
@@ -89,9 +91,9 @@ exports.getTrendingProducts = async (limit = 6, days = 7) => {
 
     const productIds = trendingOrders.map((item) => item._id);
 
-    const products = await Product.find({ _id: { $in: productIds } }).select(
-      "name price images averageRating ratingCount stock",
-    );
+    const products = await Product.find({ _id: { $in: productIds } })
+      .select("name price images averageRating ratingCount stock")
+      .lean();
 
     return orderByRank(products, productIds); // keep most-purchased first
   } catch (error) {
@@ -104,7 +106,7 @@ exports.getTrendingProducts = async (limit = 6, days = 7) => {
 exports.getPersonalizedRecommendations = async (userId, limit = 6) => {
   try {
     // Get user's purchase history
-    const userOrders = await Order.find({ userId }).select("items").limit(5);
+    const userOrders = await Order.find({ userId }).select("items").limit(5).lean();
 
     if (userOrders.length === 0) {
       // Return popular products if user has no history
@@ -131,7 +133,8 @@ exports.getPersonalizedRecommendations = async (userId, limit = 6) => {
     })
       .sort({ averageRating: -1, ratingCount: -1 })
       .limit(limit)
-      .select("name price images averageRating ratingCount stock");
+      .select("name price images averageRating ratingCount stock")
+      .lean();
 
     return recommendations;
   } catch (error) {
@@ -147,8 +150,9 @@ exports.getBoughtTogether = async (productId, limit = 4) => {
     const orders = await Order.find({
       "items.product._id": productId,
     })
-      .select("items")
-      .limit(50);
+      .select("items.product._id")
+      .limit(50)
+      .lean();
 
     // Count co-purchases with a hash map (id → count). The query already
     // guarantees each order contains productId. Count each co-product once
@@ -172,9 +176,9 @@ exports.getBoughtTogether = async (productId, limit = 4) => {
       .slice(0, limit)
       .map(([id]) => id);
 
-    const products = await Product.find({ _id: { $in: topProducts } }).select(
-      "name price images averageRating ratingCount stock",
-    );
+    const products = await Product.find({ _id: { $in: topProducts } })
+      .select("name price images averageRating ratingCount stock")
+      .lean();
 
     return orderByRank(products, topProducts); // most co-purchased first
   } catch (error) {

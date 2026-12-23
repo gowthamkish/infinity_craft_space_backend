@@ -65,34 +65,38 @@ router.get("/product/:productId", async (req, res) => {
         sortOptions = { createdAt: -1 };
     }
 
-    const skip = (parseInt(page) - 1) * parseInt(limit);
+    // Clamp like the admin queue does: an unclamped limit lets one request
+    // pull every review (with populate) for a product.
+    const safeLimit = Math.min(50, Math.max(1, parseInt(limit, 10) || 10));
+    const safePage = Math.max(1, parseInt(page, 10) || 1);
+    const skip = (safePage - 1) * safeLimit;
 
-    const reviews = await Review.find({
-      product: productId,
-      status: "approved",
-    })
-      // Public response: never expose customer email addresses.
-      .populate("user", "username")
-      .sort(sortOptions)
-      .skip(skip)
-      .limit(parseInt(limit));
+    // Independent queries — one round-trip of latency, not three.
+    const [reviews, totalReviews, ratingStats] = await Promise.all([
+      Review.find({
+        product: productId,
+        status: "approved",
+      })
+        // Public response: never expose customer email addresses.
+        .populate("user", "username")
+        .sort(sortOptions)
+        .skip(skip)
+        .limit(safeLimit)
+        .lean(),
+      Review.countDocuments({
+        product: productId,
+        status: "approved",
+      }),
+      Review.calculateAverageRating(new mongoose.Types.ObjectId(productId)),
+    ]);
 
-    const totalReviews = await Review.countDocuments({
-      product: productId,
-      status: "approved",
-    });
-
-    // Calculate rating statistics
-    const ratingStats = await Review.calculateAverageRating(
-      new mongoose.Types.ObjectId(productId),
-    );
-
+    res.set("Cache-Control", "public, max-age=30, stale-while-revalidate=120");
     res.json({
       success: true,
       reviews,
       pagination: {
-        currentPage: parseInt(page),
-        totalPages: Math.ceil(totalReviews / parseInt(limit)),
+        currentPage: safePage,
+        totalPages: Math.ceil(totalReviews / safeLimit),
         totalReviews,
         hasMore: skip + reviews.length < totalReviews,
       },
@@ -116,6 +120,7 @@ router.get("/product/:productId/summary", async (req, res) => {
       new mongoose.Types.ObjectId(productId),
     );
 
+    res.set("Cache-Control", "public, max-age=30, stale-while-revalidate=120");
     res.json({
       success: true,
       ...ratingStats,
@@ -135,11 +140,20 @@ router.get("/can-review/:productId", protect, async (req, res) => {
     const { productId } = req.params;
     const userId = req.user._id;
 
-    // Check if user already reviewed this product
-    const existingReview = await Review.findOne({
-      product: productId,
-      user: userId,
-    });
+    // Independent checks — run together instead of serially.
+    const [existingReview, hasPurchased] = await Promise.all([
+      Review.findOne({
+        product: productId,
+        user: userId,
+      }).lean(),
+      Order.findOne({
+        userId: userId,
+        "items.product._id": productId,
+        status: { $in: ["delivered", "confirmed", "shipped"] },
+      })
+        .select("_id")
+        .lean(),
+    ]);
 
     if (existingReview) {
       return res.json({
@@ -149,13 +163,6 @@ router.get("/can-review/:productId", protect, async (req, res) => {
         existingReview,
       });
     }
-
-    // Check if user has purchased this product
-    const hasPurchased = await Order.findOne({
-      userId: userId,
-      "items.product._id": productId,
-      status: { $in: ["delivered", "confirmed", "shipped"] },
-    });
 
     res.json({
       success: true,

@@ -91,5 +91,8 @@ const QnASchema = new mongoose.Schema(
 // Index for product queries
 QnASchema.index({ product: 1, isPinned: -1, createdAt: -1 });
 QnASchema.index({ product: 1, isApproved: 1 });
+// Default product-page query: approved Q&A for a product, newest first.
+// Neither index above provides that filter+sort combination.
+QnASchema.index({ product: 1, isApproved: 1, createdAt: -1 });
 
 module.exports = mongoose.model("QnA", QnASchema);
