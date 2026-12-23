@@ -238,25 +238,6 @@ const paginationValidation = [
   validate,
 ];
 
-// Order validation
-const orderValidation = [
-  body("items")
-    .isArray({ min: 1 })
-    .withMessage("Order must contain at least one item"),
-
-  body("items.*.product").isMongoId().withMessage("Invalid product ID"),
-
-  body("items.*.quantity")
-    .isInt({ min: 1, max: 100 })
-    .withMessage("Quantity must be between 1 and 100"),
-
-  body("shippingAddress")
-    .notEmpty()
-    .withMessage("Shipping address is required"),
-
-  validate,
-];
-
 // Password change validation
 const passwordChangeValidation = [
   body("currentPassword")
@@ -309,9 +290,8 @@ const sanitizeInput = (req, res, next) => {
   if (req.body) {
     req.body = sanitize(req.body);
   }
-  if (req.query) {
-    req.query = sanitize(req.query);
-  }
+  // req.query is read-only in Express 5 — query values are validated and
+  // allow-listed at each route instead of being rewritten here.
   if (req.params) {
     req.params = sanitize(req.params);
   }
@@ -329,7 +309,6 @@ module.exports = {
   reviewValidation,
   mongoIdValidation,
   paginationValidation,
-  orderValidation,
   passwordChangeValidation,
   sanitizeInput,
   passwordRegex,

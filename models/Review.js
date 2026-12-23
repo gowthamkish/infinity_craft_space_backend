@@ -64,7 +64,7 @@ const ReviewSchema = new mongoose.Schema({
   status: {
     type: String,
     enum: ["pending", "approved", "rejected"],
-    default: "pending", // Agent decides; falls back to approved if agent errors
+    default: "pending", // Agent decides; stays pending if the agent errors (fail closed)
   },
 
   // AI moderation result (set by reviewAgentController)

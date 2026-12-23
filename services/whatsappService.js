@@ -224,14 +224,16 @@ function normalizePhone(raw) {
  * Send + log a WhatsApp message with up to 3 retries (with exponential backoff).
  * Fire-and-forget safe — call without await in non-critical paths.
  */
-async function sendWhatsApp({ to, templateKey, templateParams, orderId, userId, eventType }) {
+async function sendWhatsApp({ to, templateKey, templateParams, orderId, userId, eventType, existingLog = null, attemptAlreadyCounted = false }) {
   if (!isConfigured()) {
     console.warn("[WhatsApp] Not configured — skipping notification");
     return;
   }
 
   const template = TEMPLATES[templateKey];
-  const log = await WhatsAppLog.create({
+  // Retries/resends reuse the original log row. Creating a new row per
+  // attempt left the original due forever, so the cron re-sent it repeatedly.
+  const log = existingLog || await WhatsAppLog.create({
     to,
     userId,
     orderId,
@@ -243,31 +245,39 @@ async function sendWhatsApp({ to, templateKey, templateParams, orderId, userId, 
     maxAttempts: 3,
   });
 
-  const attempt = async (retryCount) => {
-    log.attempts = retryCount + 1;
+  const attempt = async (retryCount, alreadyCounted = false) => {
+    if (!alreadyCounted) log.attempts = retryCount + 1;
+    log.status = "pending";
     try {
       const { messageId } = await sendTemplateMessage(to, templateKey, templateParams);
       log.status = "sent";
       log.messageId = messageId;
+      log.error = undefined;
+      log.nextRetryAt = null;
       await log.save();
       console.log(`[WhatsApp] ✓ Sent ${templateKey} → ${to} (msgId: ${messageId})`);
     } catch (err) {
-      console.error(`[WhatsApp] ✗ Attempt ${retryCount + 1} failed for ${to}:`, err.message);
-      if (retryCount + 1 < log.maxAttempts) {
-        const delay = Math.pow(2, retryCount) * 5000; // 5s, 10s, 20s
-        log.nextRetryAt = new Date(Date.now() + delay);
+      console.error(`[WhatsApp] ✗ Attempt ${log.attempts} failed for ${to}:`, err.message);
+      log.error = err.message;
+      if (log.attempts < log.maxAttempts) {
+        const delay = Math.pow(2, log.attempts - 1) * 5000; // 5s, 10s, 20s
+        // Lease the row past the in-process retry so the cron sweep cannot
+        // pick the same log up and send a duplicate in parallel. If this
+        // process dies, the cron retries it once the lease expires.
+        log.status = "pending";
+        log.nextRetryAt = new Date(Date.now() + delay + 60000);
         await log.save();
-        setTimeout(() => attempt(retryCount + 1), delay);
+        setTimeout(() => attempt(log.attempts), delay);
       } else {
         log.status = "failed";
-        log.error = err.message;
+        log.nextRetryAt = null;
         await log.save();
         console.error(`[WhatsApp] ✗ All ${log.maxAttempts} attempts failed for ${to}`);
       }
     }
   };
 
-  attempt(0);
+  attempt(attemptAlreadyCounted ? Math.max(0, log.attempts - 1) : log.attempts, attemptAlreadyCounted);
 }
 
 // ─── Notification triggers ────────────────────────────────────────────────────
@@ -372,9 +382,35 @@ async function retryFailedNotifications() {
     $or: [{ nextRetryAt: { $lte: new Date() } }, { nextRetryAt: null }],
   }).limit(50);
 
-  for (const log of due) {
-    const templateKey = templateKeyForName(log.templateName);
-    if (!templateKey) continue;
+  let retried = 0;
+  for (const candidate of due) {
+    const templateKey = templateKeyForName(candidate.templateName);
+    if (!templateKey) {
+      // Retire it: an unknown template will never become sendable, and
+      // leaving it due makes every sweep reconsider it.
+      await WhatsAppLog.updateOne(
+        { _id: candidate._id },
+        { $set: { status: "skipped", nextRetryAt: null, error: `Unknown template: ${candidate.templateName}` } },
+      );
+      continue;
+    }
+    // Atomically claim the log (lease + count the attempt) so concurrent
+    // sweeps/in-process retries cannot send the same message twice.
+    const log = await WhatsAppLog.findOneAndUpdate(
+      {
+        _id: candidate._id,
+        status: { $in: ["pending", "failed"] },
+        attempts: { $lt: 3 },
+        $or: [{ nextRetryAt: { $lte: new Date() } }, { nextRetryAt: null }],
+      },
+      {
+        $set: { status: "pending", nextRetryAt: new Date(Date.now() + 5 * 60 * 1000) },
+        $inc: { attempts: 1 },
+      },
+      { new: true },
+    );
+    if (!log) continue; // another worker claimed it first
+    retried++;
     await sendWhatsApp({
       to: log.to,
       templateKey,
@@ -382,10 +418,12 @@ async function retryFailedNotifications() {
       orderId: log.orderId,
       userId: log.userId,
       eventType: log.eventType,
+      existingLog: log,
+      attemptAlreadyCounted: true,
     });
   }
 
-  return due.length;
+  return retried;
 }
 
 module.exports = {

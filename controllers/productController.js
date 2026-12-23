@@ -9,37 +9,14 @@ const {
 } = require("../utils/recommendations");
 
 const listCache = require("../utils/productListCache");
+const { parseProductListQuery } = require("../utils/productListQuery");
 
 const getAllProducts = async (req, res) => {
   try {
-    const {
-      page = 1,
-      limit = 24,
-      sort = "-createdAt",
-      category,
-      subCategory,
-      minPrice,
-      maxPrice,
-      search,
-      inStock,
-    } = req.query;
-
-    const filter = { isActive: { $ne: false } };
-    if (category) filter.category = category;
-    if (subCategory) filter.subCategory = subCategory;
-    if (minPrice || maxPrice) {
-      filter.price = {};
-      if (minPrice) filter.price.$gte = +minPrice;
-      if (maxPrice) filter.price.$lte = +maxPrice;
-    }
-    if (inStock === "true") filter.$or = [{ trackInventory: false }, { stock: { $gt: 0 } }];
-    if (search) filter.$text = { $search: search };
-
-    const pageNum = Math.max(1, parseInt(page, 10));
-    const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10)));
-
-    // Searches are not cached: too many different terms to be worth keeping
-    const cacheKey = search ? null : JSON.stringify([pageNum, limitNum, sort, category, subCategory, minPrice, maxPrice, inStock]);
+    // Filters (incl. customizable), allow-listed sort and the cache key are
+    // parsed in one place so the storefront can filter server-side.
+    const { filter, sort, pageNum, limitNum, cacheKey } =
+      parseProductListQuery(req.query);
     const cached = cacheKey && listCache.get(cacheKey);
     if (cached) return res.type("json").send(cached);
     const cacheVersion = listCache.version();
@@ -75,7 +52,9 @@ const getProduct = async (req, res) => {
     const product = require("mongoose").Types.ObjectId.isValid(id)
       ? await Product.findById(id)
       : await Product.findOne({ slug: id });
-    if (!product) {
+    // Deactivated products are gone for customers (404, same as missing);
+    // admins may still open them, e.g. to edit/reactivate.
+    if (!product || (product.isActive === false && !req.user?.isAdmin)) {
       return res.status(404).json({ success: false, error: "Product not found" });
     }
     res.json({ success: true, product });

@@ -122,18 +122,6 @@ app.use(cookieParser());
 // Apply global rate limiting
 app.use("/api/", apiLimiter);
 
-// Recursively strip $ and . keys (NoSQL injection defence).
-// Express 5 makes req.query read-only, so we call sanitize() manually on
-// writable fields only instead of using the middleware form.
-app.use((req, _res, next) => {
-  if (req.body)   req.body   = mongoSanitize.sanitize(req.body,   { replaceWith: "_" });
-  if (req.params) req.params = mongoSanitize.sanitize(req.params, { replaceWith: "_" });
-  next();
-});
-
-// Apply input sanitization to all routes
-app.use(sanitizeInput);
-
 // ── CSRF protection ────────────────────────────────────────────────────────────
 // Double-submit cookie pattern: server issues a random token in a readable cookie;
 // client must echo it back in X-CSRF-Token header on every state-changing request.
@@ -197,24 +185,56 @@ function csrfProtect(req, res, next) {
 }
 app.use(csrfProtect);
 
-// Increase payload size limits for multiple image uploads
-app.use(
-  express.json({
-    limit: "50mb", // Increase JSON payload limit
-    extended: true,
-    // Razorpay signs the exact raw bytes of the webhook body, so keep them.
-    verify: (req, _res, buf) => {
-      if (req.originalUrl.startsWith("/api/payment/webhook")) req.rawBody = buf;
-    },
-  }),
-);
+// Body parsers MUST run before the sanitisers below — sanitising an
+// unparsed body is a no-op.
+//
+// Limits: 2 MB covers every ordinary JSON call (checkout, cart, chat,
+// 500-row bulk import of text rows). Only the authenticated image-upload
+// endpoints get 25 MB, which fits a product gallery / review photo set of
+// base64 images (base64 inflates bytes by ~33%) without letting any public
+// endpoint accept a 50 MB body. Per-image count/size is validated again in
+// config/cloudinary.js. Urlencoded forms are small, hence 1 MB / 1000 params.
+const verifyRawBody = (req, _res, buf) => {
+  // Razorpay signs the exact raw bytes of the webhook body, so keep them.
+  if (req.originalUrl.startsWith("/api/payment/webhook")) req.rawBody = buf;
+};
+const standardJson = express.json({ limit: "2mb", verify: verifyRawBody });
+const largeJson = express.json({ limit: "25mb", verify: verifyRawBody });
+const LARGE_JSON_ROUTES = [
+  /^\/api\/products\/?$/, // POST create product (base64 gallery)
+  /^\/api\/products\/[^/]+$/, // PUT update product
+  /^\/api\/reviews\/?$/, // POST review with photos
+  /^\/api\/reviews\/[^/]+$/, // PUT review with photos
+  /^\/api\/blog(\/|$)/, // cover image
+  /^\/api\/instagram(\/|$)/, // post image
+  /^\/api\/admin\/products\/bulk-import$/, // 500 parsed rows
+];
+app.use((req, res, next) => {
+  const large =
+    ["POST", "PUT", "PATCH"].includes(req.method) &&
+    LARGE_JSON_ROUTES.some((re) => re.test(req.path));
+  return (large ? largeJson : standardJson)(req, res, next);
+});
 app.use(
   express.urlencoded({
-    limit: "50mb",
+    limit: "1mb",
     extended: true,
-    parameterLimit: 50000,
+    parameterLimit: 1000,
   }),
 );
+
+// Recursively strip $ and . keys (NoSQL injection defence).
+// Express 5 makes req.query read-only, so we call sanitize() manually on
+// writable fields only instead of using the middleware form.
+app.use((req, _res, next) => {
+  if (req.body)   req.body   = mongoSanitize.sanitize(req.body,   { replaceWith: "_" });
+  if (req.params) req.params = mongoSanitize.sanitize(req.params, { replaceWith: "_" });
+  next();
+});
+
+// Apply input sanitization to all routes
+app.use(sanitizeInput);
+
 
 // Mongoose does not retry a failed *initial* connection, so without this the
 // server keeps running with no DB and every query times out while buffering.
@@ -282,7 +302,7 @@ app.use((error, req, res, next) => { // eslint-disable-line no-unused-vars
     return res.status(413).json({
       success: false,
       error: "Payload too large. Please reduce the number of images or image sizes.",
-      details: "Maximum allowed payload size is 50MB",
+      details: "Please reduce the number or size of images and try again.",
     });
   }
 

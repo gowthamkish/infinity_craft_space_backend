@@ -8,7 +8,7 @@ const {
   deleteImage,
   deleteMultipleImages,
 } = require("../config/cloudinary");
-const { protect, isAdmin } = require("../middlewares/authMiddleware");
+const { protect, isAdmin, optionalAuth } = require("../middlewares/authMiddleware");
 const {
   productValidation,
   productUpdateValidation,
@@ -31,7 +31,7 @@ router.get("/", getAllProducts);
 router.get("/popular/list", getPopular);
 router.get("/trending/list", getTrending);
 router.get("/personalized/recommendations", protect, getPersonalized);
-router.get("/:id", getProduct);
+router.get("/:id", optionalAuth, getProduct);
 router.delete("/:id", protect, isAdmin, deleteProduct);
 router.post("/check-stock", checkStock);
 router.post("/update-stock", protect, isAdmin, updateStock);

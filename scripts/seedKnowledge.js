@@ -44,12 +44,12 @@ Cancellations: you can cancel an order yourself from My Orders until it is shipp
   {
     topic: "shipping",
     title: "Shipping & Delivery",
-    content: `Infinity Craft Space ships across India via reputed couriers (Delhivery, BlueDart, Shiprocket network).
+    content: `Infinity Craft Space ships across India through courier partners.
 Standard delivery: 4-7 business days depending on your location.
 Metro cities (Mumbai, Delhi, Bangalore, Chennai, Hyderabad, Kolkata): typically 3-5 days.
 North-east and remote areas: up to 10 business days.
 Shipping is charged on every order. The charge is calculated at checkout from the delivery distance (zone) and the weight of your parcel; there is no standing free-shipping threshold. Launch offer: shipping is FREE on orders above ₹999 from 20 Nov 2026 until 27 Nov 2026, 8:00 AM IST.
-Tracking: once shipped you receive a tracking link via SMS and email. You can also track in My Orders.
+Tracking: you can follow your order status in My Orders on the website, and we notify you when the status changes. Live courier tracking links are not currently available.
 We ship Monday to Saturday, excluding public holidays.`,
   },
   {
@@ -78,8 +78,7 @@ Coupon codes: apply at checkout. One coupon per order. Coupons cannot be combine
     content: `Infinity Craft Space is an Indian handcraft and ethnic jewellery brand specializing in kundan, meenakari, oxidized silver, resin art, embroidery, and artisanal craft products.
 All products are handmade or handcrafted in India, supporting local artisans.
 We believe every piece tells a story — our products are designed for festivals, weddings, gifting, and everyday ethnic wear.
-Loyalty program: earn points on every purchase, redeemable on future orders (1 point = ₹1). Tiers: Bronze, Silver, Gold based on annual spend.
-Referral program: share your referral code with friends — both you and your friend get store credit when they make their first purchase.
+Loyalty and referral programs are not currently available. If they launch, details will be announced on the website.
 For bulk/corporate gifting, contact us at hello@infinitycraftspace.com.`,
   },
   {

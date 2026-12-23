@@ -6,6 +6,15 @@ const Product = require("../models/Product");
 const { body, validationResult } = require("express-validator");
 const { runQnAAutoAnswerAgent } = require("../controllers/qnaAgentController");
 
+// QnA documents store the asker's email for admin follow-up; it must never
+// be sent to other customers. Strip it from every non-admin response.
+const publicQnA = (doc) => {
+  if (!doc) return doc;
+  const obj = typeof doc.toObject === "function" ? doc.toObject() : { ...doc };
+  delete obj.userEmail;
+  return obj;
+};
+
 // Get Q&A for a product (public)
 router.get("/product/:productId", async (req, res) => {
   try {
@@ -30,8 +39,8 @@ router.get("/product/:productId", async (req, res) => {
       product: req.params.productId,
       isApproved: true,
     })
-      .populate("user", "username email")
-      .populate("answers.user", "username email")
+      .populate("user", "username")
+      .populate("answers.user", "username")
       .limit(limit * 1)
       .skip((page - 1) * limit)
       .sort(sortOption);
@@ -43,7 +52,7 @@ router.get("/product/:productId", async (req, res) => {
 
     res.status(200).json({
       success: true,
-      data: qnaList,
+      data: qnaList.map(publicQnA),
       pagination: {
         total,
         page: parseInt(page),
@@ -89,7 +98,7 @@ router.post(
       });
 
       await qna.save();
-      await qna.populate("user", "username email");
+      await qna.populate("user", "username");
 
       // Fire-and-forget: AI auto-answer agent
       runQnAAutoAnswerAgent(qna).catch((e) =>
@@ -98,7 +107,7 @@ router.post(
 
       res.status(201).json({
         success: true,
-        data: qna,
+        data: publicQnA(qna),
       });
     } catch (error) {
       res.status(500).json({
@@ -139,11 +148,11 @@ router.post(
 
       qna.answers.push(answer);
       await qna.save();
-      await qna.populate("answers.user", "username email");
+      await qna.populate("answers.user", "username");
 
       res.status(201).json({
         success: true,
-        data: qna,
+        data: publicQnA(qna),
       });
     } catch (error) {
       res.status(500).json({
@@ -173,7 +182,7 @@ router.post("/:qnaId/helpful", async (req, res) => {
 
     res.status(200).json({
       success: true,
-      data: qna,
+      data: publicQnA(qna),
     });
   } catch (error) {
     res.status(500).json({
@@ -202,7 +211,7 @@ router.post("/:qnaId/not-helpful", async (req, res) => {
 
     res.status(200).json({
       success: true,
-      data: qna,
+      data: publicQnA(qna),
     });
   } catch (error) {
     res.status(500).json({
@@ -231,7 +240,7 @@ router.post("/:qnaId/pin", protect, isAdmin, async (req, res) => {
 
     res.status(200).json({
       success: true,
-      data: qna,
+      data: publicQnA(qna),
     });
   } catch (error) {
     res.status(500).json({
@@ -252,7 +261,7 @@ router.get("/admin/drafts", protect, isAdmin, async (req, res) => {
     const [items, total] = await Promise.all([
       QnA.find({ "aiDraftAnswer.status": "pending_approval" })
         .populate("product", "name images")
-        .populate("user", "username email")
+        .populate("user", "username")
         .sort({ createdAt: -1 })
         .skip((safePage - 1) * safeLimit)
         .limit(safeLimit)
@@ -296,7 +305,7 @@ router.post("/:qnaId/approve-ai-answer", protect, isAdmin, async (req, res) => {
     qna.aiDraftAnswer.status = "approved";
 
     await qna.save();
-    await qna.populate("answers.user", "username email");
+    await qna.populate("answers.user", "username");
 
     res.json({ success: true, message: "AI answer approved and posted", data: qna });
   } catch (err) {
@@ -337,7 +346,7 @@ router.post("/:qnaId/approve", protect, isAdmin, async (req, res) => {
 
     res.status(200).json({
       success: true,
-      data: qna,
+      data: publicQnA(qna),
     });
   } catch (error) {
     res.status(500).json({
