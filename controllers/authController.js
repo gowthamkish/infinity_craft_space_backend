@@ -1,6 +1,7 @@
 const bcrypt = require("bcryptjs");
 const User = require("../models/User");
 const { issueTokens, revokeRefreshToken, setAuthCookies, clearAuthCookies } = require("../middlewares/authMiddleware");
+const { isCapacitorClient, refreshTokenBodyField } = require("../utils/clientPlatform");
 
 const { SECURITY_QUESTIONS } = require("../utils/securityQuestions");
 
@@ -75,6 +76,9 @@ const register = async (req, res) => {
     res.status(201).json({
       message: "User registered successfully",
       accessToken: tokens.accessToken,
+      // Capacitor only: refresh token for native secure storage (WebView
+      // cookies are unreliable cross-site). Web response is unchanged.
+      ...refreshTokenBodyField(req, tokens),
       user: {
         id: newUser._id,
         username: newUser.username,
@@ -141,6 +145,9 @@ const login = async (req, res) => {
 
     res.json({
       accessToken: tokens.accessToken,
+      // Capacitor only: refresh token for native secure storage (WebView
+      // cookies are unreliable cross-site). Web response is unchanged.
+      ...refreshTokenBodyField(req, tokens),
       user: {
         id: user._id,
         username: user.username,
@@ -158,6 +165,11 @@ const logout = async (req, res) => {
   // Revoke server-side so the refresh token can't be replayed after logout
   try {
     await revokeRefreshToken(req.cookies?.refreshToken);
+    // Capacitor clients may hold the refresh token only in native storage
+    // (no cookie) — revoke that copy too so logout really ends the session.
+    if (isCapacitorClient(req) && typeof req.body?.refreshToken === "string") {
+      await revokeRefreshToken(req.body.refreshToken);
+    }
   } catch (err) {
     console.error("Logout revoke error:", err.message);
   }

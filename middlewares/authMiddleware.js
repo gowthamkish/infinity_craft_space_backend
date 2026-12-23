@@ -1,6 +1,7 @@
 const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
 const User = require("../models/User");
+const { isCapacitorClient, refreshTokenBodyField } = require("../utils/clientPlatform");
 
 const MAX_SESSIONS_PER_USER = 5; // oldest refresh token is dropped beyond this
 
@@ -160,8 +161,19 @@ const setAuthCookies = (res, tokens) => {
 // Middleware to refresh access token using refresh token
 const refreshAccessToken = async (req, res) => {
   try {
-    // Read from cookie first, then body (for backward compatibility)
-    const refreshToken = (req.cookies && req.cookies.refreshToken) || req.body.refreshToken;
+    // Read from cookie first. The body fallback is Capacitor-only: WebView
+    // cookie storage/sending cross-site is unreliable (see
+    // utils/clientPlatform.js), so the app presents the refresh token it
+    // stored in native secure storage. Web clients never receive the token
+    // in a body and cannot use this path — their flow is unchanged.
+    // Rotation/revocation semantics below are identical for both transports:
+    // the presented token's hash must be on the allow-list and is consumed.
+    const cookieToken = req.cookies && req.cookies.refreshToken;
+    const bodyToken =
+      isCapacitorClient(req) && typeof req.body?.refreshToken === "string"
+        ? req.body.refreshToken
+        : null;
+    const refreshToken = cookieToken || bodyToken;
 
     if (!refreshToken) {
       return res.status(400).json({ error: "Refresh token required" });
@@ -203,6 +215,8 @@ const refreshAccessToken = async (req, res) => {
 
     res.json({
       accessToken: tokens.accessToken,
+      // Capacitor only: the rotated refresh token, for native secure storage.
+      ...refreshTokenBodyField(req, tokens),
       user: {
         id: user._id,
         username: user.username,

@@ -155,8 +155,24 @@ const guestTrackingLimiter = rateLimit({
   skip: (req) => !!req.user,
 });
 
+// Push-token registration limiter — the app registers on launch, on token
+// rotation and after login/logout, so allow 60/hour per IP (shared NATs
+// included) while still capping token-spam into the registry.
+const pushRegisterLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000, // 1 hour
+  max: 60,
+  message: {
+    success: false,
+    error: "Too many push registration attempts, please try again later.",
+    retryAfter: "1 hour",
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
 module.exports = {
   apiLimiter,
+  pushRegisterLimiter,
   authLimiter,
   loginLimiter,
   registerLimiter,
