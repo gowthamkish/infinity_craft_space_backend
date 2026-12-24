@@ -155,6 +155,20 @@ const guestTrackingLimiter = rateLimit({
   skip: (req) => !!req.user,
 });
 
+// Account-deletion limiter — password-confirmed and irreversible, so cap
+// guessing at 5 attempts per 15 minutes per IP (same budget as auth).
+const accountDeletionLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 5,
+  message: {
+    success: false,
+    error: "Too many account deletion attempts, please try again after 15 minutes.",
+    retryAfter: "15 minutes",
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
 // Push-token registration limiter — the app registers on launch, on token
 // rotation and after login/logout, so allow 60/hour per IP (shared NATs
 // included) while still capping token-spam into the registry.
@@ -183,4 +197,5 @@ module.exports = {
   newsletterLimiter,
   guestCheckoutLimiter,
   guestTrackingLimiter,
+  accountDeletionLimiter,
 };

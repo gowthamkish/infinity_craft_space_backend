@@ -1,5 +1,14 @@
 const bcrypt = require("bcryptjs");
+const crypto = require("crypto");
 const User = require("../models/User");
+const Cart = require("../models/Cart");
+const PushToken = require("../models/PushToken");
+const AbandonedCart = require("../models/AbandonedCart");
+const QnA = require("../models/QnA");
+const Review = require("../models/Review");
+const StockAlert = require("../models/StockAlert");
+const NewsletterSubscriber = require("../models/NewsletterSubscriber");
+const ChatLog = require("../models/ChatLog");
 const { issueTokens, revokeRefreshToken, setAuthCookies, clearAuthCookies } = require("../middlewares/authMiddleware");
 const { isCapacitorClient, refreshTokenBodyField } = require("../utils/clientPlatform");
 
@@ -181,6 +190,135 @@ const getProfile = (req, res) => {
   res.json(req.user);
 };
 
+// ── Account deletion (Google Play / DPDP self-service deletion) ─────────────
+// DELETE /api/auth/account — authenticated, current password required.
+//
+// The User document is NOT hard-deleted. Orders require a userId (unless they
+// are guest orders) and admin order/return views plus public reviews/Q&A
+// populate the user's username/email, so removing the document would leave
+// dangling references and break invoice/order history that must be retained
+// for tax and accounting. Instead the document becomes an anonymised
+// tombstone: every personal field is scrubbed, the password is replaced with
+// a hash of random bytes nobody knows, all sessions are revoked, and
+// deletedAt is stamped (protect rejects tombstones outright). Personal data
+// held in other collections is deleted; Q&A display names/emails are
+// anonymised (reviews store no name/email — they populate the tombstone's
+// "Deleted user"). Orders and return requests are retained against the
+// tombstone for legal/tax reasons, as the deletion page explains.
+const SUPPORT_EMAIL = "infinitycraftspacejsag@gmail.com";
+
+const deleteAccount = async (req, res) => {
+  try {
+    const password = req.body?.password;
+    if (typeof password !== "string" || !password) {
+      return res.status(400).json({
+        error: "Please enter your current password to delete your account.",
+      });
+    }
+
+    const user = await User.findById(req.user._id);
+    if (!user || user.deletedAt) {
+      return res.status(404).json({ error: "Account not found" });
+    }
+
+    // Never let a staff/admin account delete itself through the customer
+    // flow — that could lock the shop out of its own admin.
+    if (user.isAdmin || ["staff", "admin", "superadmin"].includes(user.role)) {
+      return res.status(400).json({
+        error: `Staff and admin accounts can't be deleted here. Please contact support at ${SUPPORT_EMAIL}.`,
+      });
+    }
+
+    const match = await bcrypt.compare(password, user.password);
+    if (!match) {
+      return res.status(400).json({
+        error: "Incorrect password. Your account has not been deleted.",
+      });
+    }
+
+    const userId = user._id;
+    const email = user.email;
+
+    // Delete/anonymise personal data in other collections first, and only
+    // tombstone the user last: if anything fails part-way, the customer can
+    // simply retry with the same password.
+    await Promise.all([
+      Cart.deleteMany({ userId: String(userId) }),
+      PushToken.deleteMany({ user: userId }),
+      AbandonedCart.deleteMany({ user: userId }),
+      StockAlert.deleteMany({ $or: [{ userId }, { email }] }),
+      NewsletterSubscriber.deleteMany({ email: String(email).toLowerCase() }),
+      ChatLog.deleteMany({ userId }),
+      // Q&A stores a denormalised display name + email on the question and a
+      // display name on each answer.
+      QnA.updateMany(
+        { user: userId },
+        { $set: { userName: "Deleted user" }, $unset: { userEmail: "" } },
+      ),
+      QnA.updateMany(
+        { "answers.user": userId },
+        { $set: { "answers.$[a].userName": "Deleted user" } },
+        { arrayFilters: [{ "a.user": userId }] },
+      ),
+      Review.updateMany(
+        { helpfulVoters: userId },
+        { $pull: { helpfulVoters: userId } },
+      ),
+    ]);
+
+    const unusablePasswordHash = await bcrypt.hash(
+      crypto.randomBytes(32).toString("hex"),
+      12,
+    );
+
+    // updateOne deliberately bypasses the pre-save hook: that hook would
+    // regenerate a referralCode for a tombstone. role/isAdmin are therefore
+    // set explicitly here instead of relying on the hook to sync them.
+    // passwordChangedAt + empty refreshTokens revoke every existing session.
+    await User.updateOne(
+      { _id: userId },
+      {
+        $set: {
+          username: "Deleted user",
+          email: `deleted+${userId}@deleted.invalid`,
+          password: unusablePasswordHash,
+          isAdmin: false,
+          role: "customer",
+          permissions: [],
+          addresses: [],
+          wishlist: [],
+          loginAttempts: 0,
+          lockUntil: null,
+          loyaltyPoints: 0,
+          loyaltyTier: "bronze",
+          referredBy: null,
+          referralCredits: 0,
+          hasSecurityQuestions: false,
+          securityQuestions: [],
+          verificationAttempts: 0,
+          passwordChangedAt: new Date(),
+          refreshTokens: [],
+          deletedAt: new Date(),
+        },
+        $unset: {
+          referralCode: "",
+          verificationToken: "",
+          verificationTokenExpiry: "",
+          resetToken: "",
+          resetTokenExpiry: "",
+          previousPasswordHash: "",
+        },
+      },
+    );
+
+    clearAuthCookies(res);
+    res.json({ message: "Your account has been deleted." });
+  } catch (error) {
+    console.error("Account deletion error:", error);
+    res.status(500).json({ error: "Account deletion failed. Please try again." });
+  }
+};
+
 const getAddresses = async (req, res) => {
   try {
     const user = await User.findById(req.user._id).select("addresses");
@@ -329,6 +467,7 @@ module.exports = {
   register,
   login,
   logout,
+  deleteAccount,
   getProfile,
   getAddresses,
   addAddress,

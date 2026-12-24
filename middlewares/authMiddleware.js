@@ -96,6 +96,18 @@ const protect = async (req, res, next) => {
         return res.status(401).json({ message: "User not found" });
       }
 
+      // Deleted accounts are anonymised tombstones (see deleteAccount).
+      // Reject any still-valid access token outright — passwordChangedAt
+      // alone has one-second granularity and could let a token issued in
+      // the same second as the deletion through.
+      if (req.user.deletedAt) {
+        clearAuthCookies(res);
+        return res.status(401).json({
+          message: "This account has been deleted.",
+          code: "ACCOUNT_DELETED",
+        });
+      }
+
       // Invalidate tokens issued before a password reset.
       // decoded.iat is in seconds; passwordChangedAt is a Date (ms).
       if (req.user.passwordChangedAt) {
@@ -269,6 +281,7 @@ const optionalAuth = async (req, res, next) => {
         "-password -verificationToken -verificationTokenExpiry -verificationAttempts -resetToken -resetTokenExpiry -previousPasswordHash"
       );
       if (!user) continue;
+      if (user.deletedAt) continue; // tombstone — treat as guest, never as the deleted customer
       if (user.passwordChangedAt && decoded.iat < Math.floor(user.passwordChangedAt.getTime() / 1000)) continue;
       req.user = user;
       break;
