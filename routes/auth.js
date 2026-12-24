@@ -9,11 +9,16 @@ const {
   addressValidation,
   mongoIdValidation,
 } = require("../middlewares/validators");
-const { loginLimiter, registerLimiter } = require("../middlewares/rateLimiter");
+const {
+  loginLimiter,
+  registerLimiter,
+  accountDeletionLimiter,
+} = require("../middlewares/rateLimiter");
 const {
   register,
   login,
   logout,
+  deleteAccount,
   getProfile,
   getAddresses,
   addAddress,
@@ -35,6 +40,11 @@ router.post("/logout", logout);
 
 // Profile
 router.get("/profile", protect, getProfile);
+
+// Self-service account deletion (Google Play requirement). Authenticated +
+// current password in the body; see deleteAccount for what is removed,
+// anonymised and retained.
+router.delete("/account", protect, accountDeletionLimiter, deleteAccount);
 
 // Addresses
 router.get("/addresses", protect, getAddresses);

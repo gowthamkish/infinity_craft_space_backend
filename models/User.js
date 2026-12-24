@@ -88,6 +88,12 @@ const userSchema = new mongoose.Schema({
 
   // ── Previous password hash (reuse prevention) ─────────────────────────────
   previousPasswordHash: { type: String, select: false },
+
+  // Set when the customer deletes their account. The document is kept as an
+  // anonymised tombstone (see deleteAccount in authController) so orders,
+  // invoices and reviews that reference this user stay consistent; every
+  // personal field is scrubbed and the account can never sign in again.
+  deletedAt: { type: Date, default: null },
 });
 
 userSchema.pre("save", function (next) {
