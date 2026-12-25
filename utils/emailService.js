@@ -517,3 +517,33 @@ exports.sendAdminNotification = async (subject, html) => {
     return false;
   }
 };
+
+// ── Password-reset one-time code ─────────────────────────────────────────────
+// Returns true on success, false when the mailer is unconfigured/fails
+// (sendEmail never throws). The caller still answers generically either
+// way so account existence isn't leaked; see passwordResetController.
+exports.sendPasswordResetOtp = async (email, otp, username) => {
+  const template = {
+    subject: "Your Infinity Craft Space password reset code",
+    text: `Hi ${username || "there"},\n\nYour password reset code is ${otp}. It expires in 10 minutes.\n\nIf you did not request this, you can ignore this email — your password will not change.`,
+    html: `
+      <div style="background:#f7f4ee;padding:32px 16px;font-family:Inter,Arial,sans-serif;color:#232420;">
+        <div style="max-width:560px;margin:0 auto;background:#fffdf9;border:1px solid #e4dfd6;border-radius:20px;padding:36px 32px;">
+          <h2 style="margin:0 0 12px;font-size:24px;">Reset your password</h2>
+          <p style="color:#5b5d58;line-height:1.6;margin:0 0 20px;">
+            Hi ${esc(username || "there")}, use this code to reset your Infinity Craft Space password.
+            It expires in <strong>10 minutes</strong>.
+          </p>
+          <p style="margin:0 0 20px;text-align:center;">
+            <span style="display:inline-block;background:#f7f4ee;border:1px solid #e4dfd6;border-radius:12px;padding:14px 28px;font-size:32px;font-weight:800;letter-spacing:8px;">${esc(otp)}</span>
+          </p>
+          <p style="color:#8a8c85;font-size:12px;margin:0;">
+            If you did not request this, you can ignore this email — your password will not change.
+            Never share this code with anyone.
+          </p>
+        </div>
+      </div>
+    `,
+  };
+  return exports.sendEmail(email, template);
+};

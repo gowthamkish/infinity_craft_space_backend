@@ -1,24 +1,28 @@
 const express = require("express");
 const router = express.Router();
 const { protect } = require("../middlewares/authMiddleware");
-const { passwordResetLimiter, verifyAnswersLimiter } = require("../middlewares/rateLimiter");
+const {
+  forgotPasswordLimiter,
+  resetPasswordLimiter,
+} = require("../middlewares/rateLimiter");
 const {
   forgotPassword,
-  getSecurityQuestions,
-  verifyAnswers,
   resetPassword,
-  setupSecurityQuestions,
+  securityQuestionsGone,
   getSecurityQuestionsStatus,
 } = require("../controllers/passwordResetController");
 
-// Public password-reset flow (rate-limited, no auth required)
-router.post("/forgot-password",     passwordResetLimiter,  forgotPassword);
-router.get("/security-questions/:token",                   getSecurityQuestions);
-router.post("/verify-answers",      verifyAnswersLimiter,  verifyAnswers);
-router.post("/reset-password",      passwordResetLimiter,  resetPassword);
+// Public password-reset flow: emailed one-time code (rate-limited per
+// IP+email, no auth required, generic responses — see controller).
+router.post("/forgot-password", forgotPasswordLimiter, forgotPassword);
+router.post("/reset-password", resetPasswordLimiter, resetPassword);
 
-// Authenticated: manage own security questions
-router.post("/setup-security-questions", protect, setupSecurityQuestions);
+// Deprecated security-question recovery: 410 Gone for old clients.
+// The status read stays harmless so logged-in profile screens in old
+// app versions don't error; setting questions up is gone with the flow.
+router.get("/security-questions/:token", securityQuestionsGone);
+router.post("/verify-answers", securityQuestionsGone);
+router.post("/setup-security-questions", protect, securityQuestionsGone);
 router.get("/security-questions-status", protect, getSecurityQuestionsStatus);
 
 module.exports = router;

@@ -2,423 +2,291 @@ const crypto = require("crypto");
 const bcrypt = require("bcryptjs");
 const User = require("../models/User");
 const PasswordResetLog = require("../models/PasswordResetLog");
-const { SECURITY_QUESTIONS, FAKE_QUESTION_INDICES } = require("../utils/securityQuestions");
+const emailService = require("../utils/emailService");
+const { passwordRegex } = require("../middlewares/validators");
 
-const VERIFICATION_EXPIRY_MS = 10 * 60 * 1000; // 10 minutes
-const RESET_EXPIRY_MS = 15 * 60 * 1000;        // 15 minutes
-const MAX_VERIFY_ATTEMPTS = 3;
-const MIN_SECURITY_ANSWER_LENGTH = 4;
+/**
+ * Password recovery via emailed one-time code (OTP).
+ *
+ * This replaces the old security-question flow, which is deprecated:
+ * the question endpoints answer 410 Gone (see securityQuestionsGone) and
+ * registration no longer requires questions. The stored question fields
+ * stay on the User document, harmless and unused, so no migration is
+ * needed; they are still scrubbed on account deletion.
+ *
+ * Enumeration resistance: POST /forgot-password always returns the same
+ * generic body whether or not the email belongs to an account, burns a
+ * bcrypt hash either way, and sends the email fire-and-forget so mail
+ * latency can't reveal existence either. POST /reset-password answers
+ * every failure (unknown email, no/expired/wrong/locked code) with the
+ * same generic error.
+ */
 
-// SHA-256 hash of the raw token — safe to use for DB lookup since the token
-// has 256-bit entropy (unlike passwords which need bcrypt).
-const hashToken = (token) =>
-  crypto.createHash("sha256").update(token).digest("hex");
+const OTP_EXPIRY_MS = 10 * 60 * 1000; // 10 minutes
+const MAX_OTP_ATTEMPTS = 5; // wrong guesses before the code is invalidated
+const BCRYPT_COST = 12; // matches password / security-answer hashing
 
-// Normalise answer: lowercase + collapse whitespace.
-const normaliseAnswer = (str) =>
-  str.trim().toLowerCase().replace(/\s+/g, " ");
+const GENERIC_FORGOT = {
+  success: true,
+  message: "If an account exists for that email, a reset code has been sent.",
+};
+const GENERIC_RESET_ERROR =
+  "Invalid or expired reset code. Please request a new code.";
 
-// Escape regex special chars for safe username lookups.
-const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const normaliseEmail = (value) =>
+  typeof value === "string" ? value.trim().toLowerCase() : "";
 
-// Non-blocking audit log.
+// Non-blocking audit log (identifier stored only as a SHA-256 hash).
 const auditLog = async (action, ip, ua, userId = null, identifier = null) => {
   try {
     const identifierHash = identifier
       ? crypto.createHash("sha256").update(identifier.toLowerCase()).digest("hex")
       : null;
     await PasswordResetLog.create({
-      userId, identifierHash, action, ip, userAgent: ua?.slice(0, 200),
+      userId,
+      identifierHash,
+      action,
+      ip,
+      userAgent: ua?.slice(0, 200),
     });
-  } catch { /* never let logging break the flow */ }
+  } catch {
+    /* never let logging break the flow */
+  }
 };
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Step 1 — POST /api/auth/forgot-password
-// ─────────────────────────────────────────────────────────────────────────────
+// Step 1 — POST /api/auth/forgot-password  { email }
 const forgotPassword = async (req, res) => {
-  const { identifier } = req.body;
   const ip = req.ip;
   const ua = req.headers["user-agent"];
-
-  const GENERIC = {
-    message:
-      "If an account with those details exists and security questions are configured, you may proceed to verification.",
-  };
-
-  if (!identifier || typeof identifier !== "string" || identifier.trim().length < 3) {
-    return res.json(GENERIC);
-  }
-
-  const id = identifier.trim();
+  // `identifier` accepted for old app versions; only email-shaped values
+  // can match an account, everything else gets the generic response.
+  const email = normaliseEmail(req.body?.email || req.body?.identifier);
 
   try {
-    // hasSecurityQuestions is a plain Boolean field (no select:false) — reliable fast check.
-    const user = await User.findOne({
-      $or: [
-        { email: id.toLowerCase() },
-        { username: new RegExp(`^${escapeRegex(id)}$`, "i") },
-      ],
-    });
+    const user =
+      email && email.includes("@")
+        ? await User.findOne({ email }).select("_id email username deletedAt")
+        : null;
+    const account = user && !user.deletedAt ? user : null;
 
-    const rawToken = crypto.randomBytes(32).toString("hex");
+    // Always generate + hash a code (dummy work for unknown emails) so
+    // response timing doesn't reveal whether the account exists. Only
+    // the bcrypt hash is stored — never the code itself. A 6-digit code
+    // is low-entropy, so the slow hash + 10-min expiry + 5-attempt cap
+    // are what make guessing impractical.
+    const otp = String(crypto.randomInt(0, 1_000_000)).padStart(6, "0");
+    const otpHash = await bcrypt.hash(otp, BCRYPT_COST);
 
-    if (user && user.hasSecurityQuestions) {
-      // Use updateOne so we don't depend on Mongoose's partial-projection save behaviour.
+    if (account) {
       await User.updateOne(
-        { _id: user._id },
+        { _id: account._id },
         {
           $set: {
-            verificationToken: hashToken(rawToken),
-            verificationTokenExpiry: new Date(Date.now() + VERIFICATION_EXPIRY_MS),
-            verificationAttempts: 0,
+            passwordResetOtpHash: otpHash,
+            passwordResetOtpExpiry: new Date(Date.now() + OTP_EXPIRY_MS),
+            passwordResetOtpAttempts: 0,
           },
-        }
+        },
       );
-      await auditLog("forgot_password_request", ip, ua, user._id, id);
+      // Fire-and-forget: awaiting Brevo/SMTP would make real accounts
+      // measurably slower than unknown emails. sendPasswordResetOtp
+      // never throws; a false return means the mailer is unconfigured
+      // or the send failed — log it (without the code) and still answer
+      // generically, exactly as for an unknown email.
+      Promise.resolve(
+        emailService.sendPasswordResetOtp(account.email, otp, account.username),
+      )
+        .then((sent) => {
+          if (!sent) {
+            console.warn(
+              "[PasswordReset] Reset code email could not be sent — check BREVO_API_KEY / SMTP settings",
+            );
+          }
+        })
+        .catch((err) =>
+          console.error("[PasswordReset] Reset code email failed:", err.message),
+        );
+      await auditLog("otp_request", ip, ua, account._id, email);
     } else {
-      await auditLog("forgot_password_no_account", ip, ua, null, id);
+      await auditLog("otp_request_no_account", ip, ua, null, email || null);
     }
 
-    // Always respond identically — never reveal whether the account or questions exist.
-    return res.json({ ...GENERIC, verificationToken: rawToken });
+    return res.json(GENERIC_FORGOT);
   } catch (err) {
     console.error("forgotPassword error:", err);
-    return res.json(GENERIC);
+    // Still generic — an error shape here would leak account existence.
+    return res.json(GENERIC_FORGOT);
   }
 };
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Step 2a — GET /api/auth/security-questions/:token
-// Returns the questions associated with a valid verificationToken.
-// Returns fake questions for invalid/expired tokens (indistinguishable from real).
-// ─────────────────────────────────────────────────────────────────────────────
-const getSecurityQuestions = async (req, res) => {
-  const { token } = req.params;
-
-  const fakeQuestions = FAKE_QUESTION_INDICES.map((i) => ({
-    index: i,
-    question: SECURITY_QUESTIONS[i],
-  }));
-
-  if (!token || token.length < 10) {
-    return res.json({ questions: fakeQuestions });
-  }
-
-  try {
-    // securityQuestions has select:false — must explicitly include it.
-    const user = await User.findOne({
-      verificationToken: hashToken(token),
-      verificationTokenExpiry: { $gt: new Date() },
-    }).select("+securityQuestions");
-
-    if (!user) {
-      return res.json({ questions: fakeQuestions });
-    }
-
-    const questions = (user.securityQuestions || []).map((sq) => ({
-      index: sq.questionIndex,
-      question: SECURITY_QUESTIONS[sq.questionIndex],
-    }));
-
-    return res.json({ questions });
-  } catch (err) {
-    console.error("getSecurityQuestions error:", err);
-    return res.json({ questions: fakeQuestions });
-  }
-};
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Step 2b — POST /api/auth/verify-answers
-// ─────────────────────────────────────────────────────────────────────────────
-const verifyAnswers = async (req, res) => {
-  const { verificationToken, answers } = req.body;
-  const ip = req.ip;
-  const ua = req.headers["user-agent"];
-
-  const FAIL = (msg = "Verification failed. Please check your answers and try again.") =>
-    res.status(400).json({ success: false, error: msg });
-
-  if (!verificationToken || !Array.isArray(answers) || answers.length < 2) {
-    return FAIL();
-  }
-
-  try {
-    // securityQuestions has select:false — explicitly include it.
-    const user = await User.findOne({
-      verificationToken: hashToken(verificationToken),
-      verificationTokenExpiry: { $gt: new Date() },
-    }).select("+securityQuestions");
-
-    if (!user) {
-      // Burn a bcrypt round to equalise response time for invalid tokens.
-      await bcrypt.compare("timing-pad", "$2a$12$LQv3c1yqBWVHxkd0LHAkCOYz6TtxMQJqhN8/LewYpfQiZMHfEdx.q");
-      return FAIL();
-    }
-
-    if (user.verificationAttempts >= MAX_VERIFY_ATTEMPTS) {
-      await auditLog("verify_answers_locked", ip, ua, user._id);
-      return res.status(429).json({
-        success: false,
-        error: "Too many failed attempts. Please start the process again.",
-      });
-    }
-
-    const questions = user.securityQuestions || [];
-    if (answers.length < questions.length) {
-      await User.updateOne({ _id: user._id }, { $inc: { verificationAttempts: 1 } });
-      return FAIL();
-    }
-
-    const results = await Promise.all(
-      questions.map((sq, i) => {
-        const provided = answers[i] ? normaliseAnswer(String(answers[i])) : "";
-        return bcrypt.compare(provided, sq.answerHash);
-      })
-    );
-
-    if (!results.every(Boolean)) {
-      const newAttempts = user.verificationAttempts + 1;
-      await User.updateOne({ _id: user._id }, { $set: { verificationAttempts: newAttempts } });
-      await auditLog("verify_answers_fail", ip, ua, user._id);
-
-      const remaining = MAX_VERIFY_ATTEMPTS - newAttempts;
-      return FAIL(
-        remaining > 0
-          ? `Incorrect answers. ${remaining} attempt${remaining !== 1 ? "s" : ""} remaining.`
-          : "Too many failed attempts. Please start the process again."
-      );
-    }
-
-    // All correct — issue a short-lived reset token.
-    const rawResetToken = crypto.randomBytes(32).toString("hex");
-    await User.updateOne(
-      { _id: user._id },
-      {
-        $set: {
-          resetToken: hashToken(rawResetToken),
-          resetTokenExpiry: new Date(Date.now() + RESET_EXPIRY_MS),
-          verificationAttempts: 0,
-        },
-        $unset: { verificationToken: "", verificationTokenExpiry: "" },
-      }
-    );
-
-    await auditLog("verify_answers_success", ip, ua, user._id);
-
-    return res.json({
-      success: true,
-      resetToken: rawResetToken,
-      expiresInMinutes: 15,
-      message: "Verification successful. You may now reset your password.",
-    });
-  } catch (err) {
-    console.error("verifyAnswers error:", err);
-    return res.status(500).json({ success: false, error: "Verification failed. Please try again." });
-  }
-};
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Step 3 — POST /api/auth/reset-password
-// ─────────────────────────────────────────────────────────────────────────────
+// Step 2 — POST /api/auth/reset-password  { email, otp, newPassword }
 const resetPassword = async (req, res) => {
-  const { resetToken, newPassword } = req.body;
   const ip = req.ip;
   const ua = req.headers["user-agent"];
+  const email = normaliseEmail(req.body?.email || req.body?.identifier);
+  const otp =
+    req.body?.otp === undefined || req.body?.otp === null
+      ? ""
+      : String(req.body.otp).trim();
+  const { newPassword } = req.body || {};
 
-  if (!resetToken || !newPassword) {
-    return res.status(400).json({ success: false, error: "Reset token and new password are required." });
+  const fail = () =>
+    res.status(400).json({ success: false, error: GENERIC_RESET_ERROR });
+
+  if (!email || !/^\d{6}$/.test(otp) || typeof newPassword !== "string") {
+    return fail();
   }
 
-  const pwError = validatePasswordStrength(newPassword);
-  if (pwError) {
-    return res.status(400).json({ success: false, error: pwError });
+  // Same password rules as registration (middlewares/validators), plus a
+  // length cap so a huge body can't make bcrypt chew on megabytes.
+  if (newPassword.length > 128 || !passwordRegex.test(newPassword)) {
+    return res.status(400).json({
+      success: false,
+      error:
+        "Password must be at least 8 characters and contain at least one uppercase letter, one lowercase letter, one number, and one special character (@$!%*?&)",
+    });
   }
 
   try {
-    // previousPasswordHash has select:false — explicitly include it.
-    const user = await User.findOne({
-      resetToken: hashToken(resetToken),
-      resetTokenExpiry: { $gt: new Date() },
-    }).select("+previousPasswordHash");
+    // passwordResetOtpHash / previousPasswordHash are select:false.
+    const user = await User.findOne({ email }).select(
+      "+passwordResetOtpHash +previousPasswordHash",
+    );
 
-    if (!user) {
-      return res.status(400).json({
-        success: false,
-        error: "Invalid or expired reset token. Please start over.",
-      });
+    const clearOtp = {
+      passwordResetOtpHash: "",
+      passwordResetOtpExpiry: "",
+      passwordResetOtpAttempts: "",
+    };
+
+    if (
+      !user ||
+      user.deletedAt ||
+      !user.passwordResetOtpHash ||
+      !user.passwordResetOtpExpiry ||
+      user.passwordResetOtpExpiry.getTime() <= Date.now()
+    ) {
+      // Burn a bcrypt comparison so unknown/expired cases take about as
+      // long as a wrong-code check.
+      await bcrypt
+        .compare(otp, "$2a$12$LQv3c1yqBWVHxkd0LHAkCOYz6TtxMQJqhN8/LewYpfQiZMHfEdx.q")
+        .catch(() => false);
+      if (user && user.passwordResetOtpHash) {
+        // Expired code: clear it so it can't be probed further.
+        await User.updateOne({ _id: user._id }, { $unset: clearOtp });
+      }
+      await auditLog("otp_reset_fail", ip, ua, user?._id || null, email);
+      return fail();
     }
 
-    const sameAsCurrent = await bcrypt.compare(newPassword, user.password);
-    if (sameAsCurrent) {
+    if ((user.passwordResetOtpAttempts || 0) >= MAX_OTP_ATTEMPTS) {
+      await User.updateOne({ _id: user._id }, { $unset: clearOtp });
+      await auditLog("otp_reset_locked", ip, ua, user._id, email);
+      return fail();
+    }
+
+    const codeOk = await bcrypt.compare(otp, user.passwordResetOtpHash);
+    if (!codeOk) {
+      const attempts = (user.passwordResetOtpAttempts || 0) + 1;
+      if (attempts >= MAX_OTP_ATTEMPTS) {
+        // Attempt budget spent — invalidate the code outright.
+        await User.updateOne({ _id: user._id }, { $unset: clearOtp });
+        await auditLog("otp_reset_locked", ip, ua, user._id, email);
+      } else {
+        await User.updateOne(
+          { _id: user._id },
+          { $set: { passwordResetOtpAttempts: attempts } },
+        );
+        await auditLog("otp_reset_fail", ip, ua, user._id, email);
+      }
+      return fail();
+    }
+
+    // Code is correct. Reject reusing the current/previous password
+    // (same rule as the old reset flow). The code stays valid for a
+    // retry with a different password until expiry/attempts run out.
+    if (await bcrypt.compare(newPassword, user.password)) {
       return res.status(400).json({
         success: false,
         error: "New password cannot be the same as your current password.",
       });
     }
-
-    if (user.previousPasswordHash) {
-      const sameAsPrevious = await bcrypt.compare(newPassword, user.previousPasswordHash);
-      if (sameAsPrevious) {
-        return res.status(400).json({
-          success: false,
-          error: "New password cannot be the same as your previous password.",
-        });
-      }
+    if (
+      user.previousPasswordHash &&
+      (await bcrypt.compare(newPassword, user.previousPasswordHash))
+    ) {
+      return res.status(400).json({
+        success: false,
+        error: "New password cannot be the same as your previous password.",
+      });
     }
 
-    const newHash = await bcrypt.hash(newPassword, 12);
-
+    const newHash = await bcrypt.hash(newPassword, BCRYPT_COST);
     await User.updateOne(
       { _id: user._id },
       {
         $set: {
           previousPasswordHash: user.password, // rotate
           password: newHash,
-          passwordChangedAt: new Date(),        // invalidates all existing JWTs
+          passwordChangedAt: new Date(), // invalidates existing access JWTs
           loginAttempts: 0,
           lockUntil: null,
-          refreshTokens: [], // sign out every device
+          refreshTokens: [], // revoke every session / device
         },
         $unset: {
-          resetToken: "",
-          resetTokenExpiry: "",
+          ...clearOtp,
+          // Legacy security-question flow tokens, if any are still around.
           verificationToken: "",
           verificationTokenExpiry: "",
+          resetToken: "",
+          resetTokenExpiry: "",
         },
-      }
+      },
     );
 
-    await auditLog("password_reset_success", ip, ua, user._id);
-
+    await auditLog("otp_reset_success", ip, ua, user._id, email);
     return res.json({
       success: true,
       message: "Password reset successfully. Please log in with your new password.",
     });
   } catch (err) {
     console.error("resetPassword error:", err);
-    return res.status(500).json({ success: false, error: "Password reset failed. Please try again." });
+    return res
+      .status(500)
+      .json({ success: false, error: "Password reset failed. Please try again." });
   }
 };
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Setup — POST /api/auth/setup-security-questions  (protected)
-// Uses updateOne directly to bypass any Mongoose partial-projection save issues
-// with select:false fields.
-// ─────────────────────────────────────────────────────────────────────────────
-const setupSecurityQuestions = async (req, res) => {
-  const { questions, currentPassword } = req.body;
-  const ip = req.ip;
-  const ua = req.headers["user-agent"];
+// Deprecated security-question recovery — 410 Gone.
+// GET /security-questions/:token, POST /verify-answers and the profile
+// POST /setup-security-questions all land here: recovery is by emailed
+// code now, and collecting new answers would store sensitive data for a
+// flow that no longer exists. GET /security-questions-status stays as a
+// harmless read (below) so old app versions don't crash checking it.
+const securityQuestionsGone = (req, res) =>
+  res.status(410).json({
+    success: false,
+    error:
+      "Security-question recovery is no longer available. Please use the reset code sent to your email.",
+    code: "SECURITY_QUESTIONS_DEPRECATED",
+  });
 
-  if (!Array.isArray(questions) || questions.length < 2) {
-    return res.status(400).json({ success: false, error: "You must provide exactly 2 security questions." });
-  }
-
-  const chosen = questions.slice(0, 2);
-
-  for (const q of chosen) {
-    if (
-      typeof q.questionIndex !== "number" ||
-      q.questionIndex < 0 ||
-      q.questionIndex >= SECURITY_QUESTIONS.length
-    ) {
-      return res.status(400).json({ success: false, error: "Invalid question selection." });
-    }
-    if (!q.answer || typeof q.answer !== "string" || q.answer.trim().length < MIN_SECURITY_ANSWER_LENGTH) {
-      return res.status(400).json({ success: false, error: `Each answer must be at least ${MIN_SECURITY_ANSWER_LENGTH} characters.` });
-    }
-  }
-
-  if (new Set(chosen.map((q) => q.questionIndex)).size !== chosen.length) {
-    return res.status(400).json({ success: false, error: "Please choose two different questions." });
-  }
-
-  try {
-    // Changing existing recovery questions requires the current password, so
-    // a hijacked session alone cannot take over account recovery. First-time
-    // setup (legacy accounts without questions) only needs the session.
-    const existing = await User.findById(req.user._id)
-      .select("password hasSecurityQuestions")
-      .lean();
-    if (existing?.hasSecurityQuestions) {
-      if (!currentPassword || typeof currentPassword !== "string") {
-        return res.status(400).json({
-          success: false,
-          error: "Enter your current password to change your security questions.",
-          code: "CURRENT_PASSWORD_REQUIRED",
-        });
-      }
-      const passwordOk = await bcrypt.compare(currentPassword, existing.password || "");
-      if (!passwordOk) {
-        return res.status(401).json({ success: false, error: "Current password is incorrect." });
-      }
-    }
-
-    const hashedQuestions = await Promise.all(
-      chosen.map(async (q) => ({
-        questionIndex: q.questionIndex,
-        answerHash: await bcrypt.hash(normaliseAnswer(q.answer), 12),
-      }))
-    );
-
-    // Use updateOne to avoid any Mongoose save quirk with select:false fields.
-    await User.updateOne(
-      { _id: req.user._id },
-      {
-        $set: {
-          securityQuestions: hashedQuestions,
-          hasSecurityQuestions: true,
-        },
-      }
-    );
-
-    await auditLog("setup_questions", ip, ua, req.user._id);
-
-    return res.json({ success: true, message: "Security questions saved successfully." });
-  } catch (err) {
-    console.error("setupSecurityQuestions error:", err);
-    return res.status(500).json({ success: false, error: "Failed to save security questions." });
-  }
-};
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Status — GET /api/auth/security-questions-status  (protected)
-// ─────────────────────────────────────────────────────────────────────────────
 const getSecurityQuestionsStatus = async (req, res) => {
-  try {
-    const user = await User.findById(req.user._id).select("+securityQuestions");
-    const hasQuestions = !!user.hasSecurityQuestions && user.securityQuestions?.length >= 2;
-    const configured = hasQuestions
-      ? user.securityQuestions.map((sq) => ({
-          index: sq.questionIndex,
-          question: SECURITY_QUESTIONS[sq.questionIndex],
-        }))
-      : [];
-    return res.json({ hasQuestions, configured });
-  } catch (err) {
-    return res.status(500).json({ success: false, error: "Could not fetch security question status." });
-  }
+  // Harmless compatibility read for old clients: questions are no longer
+  // used for recovery, so report none configured and flag deprecation
+  // instead of erroring a logged-in profile screen.
+  return res.json({ hasQuestions: false, configured: [], deprecated: true });
 };
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Password strength validation
-// ─────────────────────────────────────────────────────────────────────────────
-function validatePasswordStrength(password) {
-  if (!password || password.length < 8) return "Password must be at least 8 characters.";
-  if (password.length > 128) return "Password is too long (max 128 characters).";
-  if (!/[A-Z]/.test(password)) return "Password must contain at least one uppercase letter.";
-  if (!/[a-z]/.test(password)) return "Password must contain at least one lowercase letter.";
-  if (!/[0-9]/.test(password)) return "Password must contain at least one number.";
-  if (!/[^A-Za-z0-9]/.test(password)) return "Password must contain at least one special character (!@#$…).";
-  return null;
-}
 
 module.exports = {
   forgotPassword,
-  getSecurityQuestions,
-  verifyAnswers,
   resetPassword,
-  setupSecurityQuestions,
+  securityQuestionsGone,
+  // Back-compat export names for the deprecated endpoints.
+  getSecurityQuestions: securityQuestionsGone,
+  verifyAnswers: securityQuestionsGone,
+  setupSecurityQuestions: securityQuestionsGone,
   getSecurityQuestionsStatus,
+  OTP_EXPIRY_MS,
+  MAX_OTP_ATTEMPTS,
 };
