@@ -15,7 +15,12 @@ const PasswordResetLogSchema = new mongoose.Schema({
       "verify_answers_locked",      // too many attempts
       "verify_answers_success",     // all answers correct
       "password_reset_success",     // password changed
-      "setup_questions",            // user configured security questions
+      "setup_questions",            // user configured security questions (deprecated flow)
+      "otp_request",                // reset code emailed
+      "otp_request_no_account",     // reset code requested for unknown email
+      "otp_reset_fail",             // wrong/expired/missing code
+      "otp_reset_locked",           // attempt budget spent, code invalidated
+      "otp_reset_success",          // password changed via emailed code
     ],
     required: true,
   },

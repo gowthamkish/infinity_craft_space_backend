@@ -150,6 +150,9 @@ test("success deletes personal data and tombstones the user", async () => {
   assert.ok($set.deletedAt instanceof Date);
   assert.ok($set.passwordChangedAt instanceof Date);
   assert.deepEqual(Object.keys($unset).sort(), [
+    "passwordResetOtpAttempts",
+    "passwordResetOtpExpiry",
+    "passwordResetOtpHash",
     "previousPasswordHash",
     "referralCode",
     "resetToken",

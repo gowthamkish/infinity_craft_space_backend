@@ -31,12 +31,14 @@ const register = async (req, res) => {
   try {
     const { username, email, password, securityQuestions: sqRaw } = req.body;
 
-    // Validate security questions presence
-    if (!Array.isArray(sqRaw) || sqRaw.length < 2) {
-      return res.status(400).json({ error: "Two security questions are required for account recovery." });
+    // Security questions are deprecated (recovery is by emailed reset
+    // code now): they are optional at registration. Old app versions
+    // still send them — validate and store those as before so nothing
+    // breaks — but new clients may omit them entirely.
+    const chosen = Array.isArray(sqRaw) ? sqRaw.slice(0, 2) : [];
+    if (chosen.length === 1) {
+      return res.status(400).json({ error: "Please choose two different questions." });
     }
-
-    const chosen = sqRaw.slice(0, 2);
     for (const q of chosen) {
       if (typeof q.questionIndex !== "number" || q.questionIndex < 0 || q.questionIndex >= SECURITY_QUESTIONS.length) {
         return res.status(400).json({ error: "Invalid security question selection." });
@@ -75,7 +77,7 @@ const register = async (req, res) => {
       email,
       password: hashed,
       securityQuestions: hashedQuestions,
-      hasSecurityQuestions: true,
+      hasSecurityQuestions: hashedQuestions.length >= 2,
     });
     await newUser.save();
 
@@ -306,6 +308,9 @@ const deleteAccount = async (req, res) => {
           verificationTokenExpiry: "",
           resetToken: "",
           resetTokenExpiry: "",
+          passwordResetOtpHash: "",
+          passwordResetOtpExpiry: "",
+          passwordResetOtpAttempts: "",
           previousPasswordHash: "",
         },
       },

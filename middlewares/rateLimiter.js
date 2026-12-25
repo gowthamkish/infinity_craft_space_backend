@@ -1,4 +1,5 @@
 const rateLimit = require("express-rate-limit");
+const { ipKeyGenerator } = require("express-rate-limit");
 
 // General API rate limiter - 100 requests per 15 minutes
 const apiLimiter = rateLimit({
@@ -55,19 +56,6 @@ const registerLimiter = rateLimit({
   legacyHeaders: false,
 });
 
-// Password reset rate limiter - 3 attempts per hour
-const passwordResetLimiter = rateLimit({
-  windowMs: 60 * 60 * 1000, // 1 hour
-  max: 3,
-  message: {
-    success: false,
-    error: "Too many password reset attempts, please try again after an hour.",
-    retryAfter: "1 hour",
-  },
-  standardHeaders: true,
-  legacyHeaders: false,
-});
-
 // Strict limiter for sensitive operations - 30 requests per minute
 const strictLimiter = rateLimit({
   windowMs: 60 * 1000, // 1 minute
@@ -76,19 +64,6 @@ const strictLimiter = rateLimit({
     success: false,
     error: "Rate limit exceeded for this operation.",
     retryAfter: "1 minute",
-  },
-  standardHeaders: true,
-  legacyHeaders: false,
-});
-
-// Answer-verification limiter — tighter than password reset (5 per 15 min per IP)
-const verifyAnswersLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 5,
-  message: {
-    success: false,
-    error: "Too many verification attempts. Please try again later.",
-    retryAfter: "15 minutes",
   },
   standardHeaders: true,
   legacyHeaders: false,
@@ -184,18 +159,52 @@ const pushRegisterLimiter = rateLimit({
   legacyHeaders: false,
 });
 
+// OTP password-reset limiters — keyed by IP + email so one attacker can't
+// bomb a single inbox from many IPs without limit, and one shared IP
+// (office/college NAT) doesn't lock out every customer at once.
+// Forgot: 5 code requests per 15 minutes per IP+email.
+const otpEmailKey = (req) =>
+  `${ipKeyGenerator(req.ip)}:${String(req.body?.email || req.body?.identifier || "").trim().toLowerCase()}`;
+const forgotPasswordLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  keyGenerator: otpEmailKey,
+  message: {
+    success: false,
+    error: "Too many password reset requests. Please try again after 15 minutes.",
+    retryAfter: "15 minutes",
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+// Reset: 10 code submissions per 15 minutes per IP+email (the code itself
+// also dies after 5 wrong guesses — this caps code-request + guess cycles).
+const resetPasswordLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  keyGenerator: otpEmailKey,
+  message: {
+    success: false,
+    error: "Too many password reset attempts. Please try again after 15 minutes.",
+    retryAfter: "15 minutes",
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
 module.exports = {
   apiLimiter,
   pushRegisterLimiter,
   authLimiter,
   loginLimiter,
   registerLimiter,
-  passwordResetLimiter,
-  verifyAnswersLimiter,
   strictLimiter,
   chatLimiter,
   newsletterLimiter,
   guestCheckoutLimiter,
   guestTrackingLimiter,
   accountDeletionLimiter,
+  forgotPasswordLimiter,
+  resetPasswordLimiter,
 };

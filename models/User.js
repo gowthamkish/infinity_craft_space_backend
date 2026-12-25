@@ -73,6 +73,15 @@ const userSchema = new mongoose.Schema({
   resetToken: { type: String },
   resetTokenExpiry: { type: Date },
 
+  // ── Password-reset one-time code (emailed OTP) ────────────────────────────
+  // Only the bcrypt hash of the 6-digit code is stored (select:false, like
+  // previousPasswordHash). Expiry is 10 minutes; attempts counts wrong
+  // guesses and the code is invalidated at 5. All three are cleared on a
+  // successful reset and on account deletion.
+  passwordResetOtpHash: { type: String, select: false },
+  passwordResetOtpExpiry: { type: Date },
+  passwordResetOtpAttempts: { type: Number, default: 0 },
+
   // ── Session invalidation ───────────────────────────────────────────────────
   // JWTs issued before this timestamp are rejected by the protect middleware.
   passwordChangedAt: { type: Date },

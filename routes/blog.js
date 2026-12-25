@@ -11,6 +11,7 @@ const BlogPost = require("../models/BlogPost");
 const { protect, isAdmin } = require("../middlewares/authMiddleware");
 const { uploadBase64Image, deleteImage } = require("../config/cloudinary");
 const { slugify, uniqueSlug, readingMinutes, cleanTags } = require("../utils/blogHelpers");
+const { findDeadProductLinks } = require("../utils/productLinks");
 
 const PUBLIC_LIST_FIELDS = "title slug excerpt coverImage tags authorName publishedAt readingMinutes";
 
@@ -29,6 +30,21 @@ function pickFields(body) {
     out.coverImage = c && c.url ? { url: String(c.url), publicId: c.publicId ? String(c.publicId) : undefined, alt: String(c.alt || "").slice(0, 200) } : undefined;
   }
   return out;
+}
+
+// Dead internal product-link guard: a /product/<slug> link that doesn't
+// resolve to an active product (e.g. the stale /product/crochet-bouquet)
+// would send readers to "Product not found", so reject the save with the
+// offending links named. Returns true when the response was sent.
+async function rejectDeadProductLinks(content, res) {
+  const dead = await findDeadProductLinks(content);
+  if (!dead.length) return false;
+  res.status(400).json({
+    success: false,
+    message: `These product links don't match any active product: ${dead.join(", ")}. Fix or remove them (link to /products instead) and save again.`,
+    deadProductLinks: dead,
+  });
+  return true;
 }
 
 // ── Admin ────────────────────────────────────────────────────────────────────
@@ -71,6 +87,7 @@ router.post("/", protect, isAdmin, async (req, res) => {
     const data = pickFields(req.body);
     if (!data.title) return res.status(400).json({ success: false, message: "Title is required" });
     if (!data.content || !data.content.trim()) return res.status(400).json({ success: false, message: "Write something in the post body" });
+    if (await rejectDeadProductLinks(data.content, res)) return;
 
     const publish = req.body.status === "published";
     const post = await BlogPost.create({
@@ -97,6 +114,15 @@ router.put("/:id", protect, isAdmin, async (req, res) => {
     const data = pickFields(req.body);
     if (data.title === "") return res.status(400).json({ success: false, message: "Title is required" });
     if (data.content !== undefined && !data.content.trim()) return res.status(400).json({ success: false, message: "Post body can't be empty" });
+    // Validate the body being saved; also re-validate the existing body
+    // when publishing, so a draft with a since-dead link can't go live.
+    const contentToCheck =
+      data.content !== undefined
+        ? data.content
+        : req.body.status === "published"
+          ? post.content
+          : null;
+    if (contentToCheck && (await rejectDeadProductLinks(contentToCheck, res))) return;
 
     const oldCover = post.coverImage?.publicId;
     Object.assign(post, data);
