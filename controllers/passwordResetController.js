@@ -98,8 +98,13 @@ const forgotPassword = async (req, res) => {
       )
         .then((sent) => {
           if (!sent) {
-            console.warn(
-              "[PasswordReset] Reset code email could not be sent — check BREVO_API_KEY / SMTP settings",
+            // The user only ever sees the generic response, so this log
+            // (with the mailer's real error, never the code) is the only
+            // diagnosis. Search host logs for "[Email] SEND FAILED".
+            console.error(
+              "[PasswordReset] Reset code email could not be sent:",
+              emailService.getLastEmailError?.() || "unknown mailer error",
+              "— check BREVO_API_KEY / BREVO_SENDER_EMAIL (verified sender) or EMAIL_USER / EMAIL_PASSWORD",
             );
           }
         })
