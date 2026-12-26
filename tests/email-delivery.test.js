@@ -120,3 +120,37 @@ test("brevo success: true, key sent as api-key header, sender from env", async (
     );
   } finally { global.fetch = origFetch; }
 });
+
+test("free-mailbox sender (gmail) carries domain-auth warning; own domain does not", async () => {
+  await withEnv(
+    { BREVO_API_KEY: "xkeysib-test", BREVO_SENDER_EMAIL: "shop@gmail.com" },
+    async () => assert.match(emailService.getEmailConfigStatus().warning, /free mailbox/),
+  );
+  await withEnv(
+    { BREVO_API_KEY: "xkeysib-test", BREVO_SENDER_EMAIL: "support@infinitycraftspace.com" },
+    async () => assert.equal(emailService.getEmailConfigStatus().warning, null),
+  );
+  // No BREVO_SENDER_EMAIL -> falls back to shop Gmail -> must warn.
+  await withEnv({ BREVO_API_KEY: "xkeysib-test" }, async () =>
+    assert.match(emailService.getEmailConfigStatus().warning, /docs\/email-setup\.md/));
+});
+
+test("brevo send defaults replyTo to shop inbox; template replyTo wins", async () => {
+  const origFetch = global.fetch;
+  const bodies = [];
+  global.fetch = async (url, opts) => {
+    bodies.push(JSON.parse(opts.body));
+    return { ok: true, status: 201, text: async () => "{}" };
+  };
+  try {
+    await withEnv(
+      { BREVO_API_KEY: "xkeysib-test", BREVO_SENDER_EMAIL: "support@infinitycraftspace.com", SHOP_EMAIL: "inbox@example.com" },
+      async () => {
+        await emailService.sendEmail("user@example.com", { subject: "Hi", html: "<p>x</p>" });
+        await emailService.sendEmail("shop@example.com", { subject: "Order", html: "<p>x</p>", replyTo: "customer@example.com" });
+      },
+    );
+    assert.deepEqual(bodies[0].replyTo, { email: "inbox@example.com" });
+    assert.deepEqual(bodies[1].replyTo, { email: "customer@example.com" });
+  } finally { global.fetch = origFetch; }
+});
