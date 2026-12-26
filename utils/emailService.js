@@ -5,6 +5,12 @@ const transporter = nodemailer.createTransport({
   host: process.env.EMAIL_HOST || "smtp.gmail.com",
   port: process.env.EMAIL_PORT || 587,
   secure: false,
+  // Bound every phase: hosts that block outbound SMTP (e.g. Render free
+  // tier) otherwise leave sends hanging for minutes, which looks exactly
+  // like "email never arrived" with nothing in the logs.
+  connectionTimeout: 10000,
+  greetingTimeout: 10000,
+  socketTimeout: 15000,
   auth: {
     user: process.env.EMAIL_USER,
     pass: process.env.EMAIL_PASSWORD,
@@ -166,11 +172,65 @@ function senderIdentity() {
   };
 }
 
+// A copied-from-.env.example placeholder is not a credential. Treat it
+// as unconfigured so the logs/health say "missing" instead of Brevo
+// answering a confusing 401 for a key that was never real.
+const usableSecret = (v) => {
+  const s = typeof v === "string" ? v.trim() : "";
+  return s && s !== "change-me" ? s : "";
+};
+const brevoApiKey = () => usableSecret(process.env.BREVO_API_KEY);
+const smtpConfigured = () =>
+  Boolean(usableSecret(process.env.EMAIL_USER) && usableSecret(process.env.EMAIL_PASSWORD));
+
+/**
+ * Mail configuration status for startup logs and /health. Never includes
+ * secrets — provider + sender only, so a broken setup is diagnosable
+ * without opening the host's env panel.
+ */
+exports.getEmailConfigStatus = () => {
+  const provider = brevoApiKey() ? "brevo" : smtpConfigured() ? "smtp" : "none";
+  return {
+    configured: provider !== "none",
+    provider,
+    sender: provider === "brevo" ? senderIdentity().email
+      : provider === "smtp" ? (process.env.EMAIL_FROM || process.env.EMAIL_USER)
+      : null,
+    smtpFallback: provider === "brevo" && smtpConfigured(),
+  };
+};
+
+/** One-line startup diagnostic; loud when mail cannot be delivered. */
+exports.logEmailConfigStatus = () => {
+  const s = exports.getEmailConfigStatus();
+  if (s.configured) {
+    console.log(`[Email] Configured via ${s.provider}, sender ${s.sender}${s.smtpFallback ? " (SMTP fallback available)" : ""}`);
+  } else {
+    console.error(
+      "[Email] NOT CONFIGURED — no email will be delivered (order confirmations, password-reset codes). " +
+      "Set BREVO_API_KEY + BREVO_SENDER_EMAIL (a sender verified in Brevo) or EMAIL_USER + EMAIL_PASSWORD on the host.",
+    );
+  }
+  return s;
+};
+
+// Map the common provider failures to the fix, so the log line is
+// actionable instead of a raw API body.
+function deliveryHint(error) {
+  const m = String(error?.message || error || "");
+  if (/Brevo 401/.test(m)) return "BREVO_API_KEY is invalid/revoked — regenerate it in Brevo → SMTP & API → API keys and update the host env.";
+  if (/Brevo 400/.test(m) && /sender/i.test(m)) return "The sender address is not verified in Brevo — verify BREVO_SENDER_EMAIL under Brevo → Senders & IP (or authenticate the domain) and make sure it matches the env value exactly.";
+  if (/Brevo 4/.test(m)) return "Brevo rejected the request — check BREVO_API_KEY and that BREVO_SENDER_EMAIL is a verified sender in Brevo.";
+  if (/ETIMEDOUT|ECONNREFUSED|ESOCKET|Connection timeout/i.test(m)) return "SMTP connection failed — many hosts (Render free tier) block outbound SMTP; use BREVO_API_KEY (HTTPS API) instead.";
+  if (/Invalid login|EAUTH|535/.test(m)) return "SMTP login rejected — EMAIL_USER/EMAIL_PASSWORD wrong (Gmail needs an App Password, not the account password).";
+  return null;
+}
+
 async function sendViaBrevo({ to, subject, html, text, replyTo }) {
   const recipients = (Array.isArray(to) ? to : [to]).filter(Boolean).map((email) => ({ email }));
   const res = await fetch("https://api.brevo.com/v3/smtp/email", {
     method: "POST",
-    headers: { "api-key": process.env.BREVO_API_KEY, "content-type": "application/json", accept: "application/json" },
+    headers: { "api-key": brevoApiKey(), "content-type": "application/json", accept: "application/json" },
     body: JSON.stringify({
       sender: senderIdentity(),
       to: recipients,
@@ -191,34 +251,63 @@ async function sendViaBrevo({ to, subject, html, text, replyTo }) {
 let lastEmailError = null;
 exports.getLastEmailError = () => lastEmailError;
 
-// Send email — returns true on success, false otherwise (never throws)
+async function sendViaSmtp(email, template) {
+  const { replyTo, ...rest } = template;
+  await transporter.sendMail({
+    from: process.env.EMAIL_FROM || process.env.EMAIL_USER,
+    to: email,
+    ...(replyTo ? { replyTo } : {}),
+    ...rest,
+  });
+}
+
+// Send email — returns true on success, false otherwise (never throws).
+// Every failure is logged loudly with provider + sender + the fix hint:
+// callers (password reset especially) answer users generically, so the
+// server log is the only place a delivery failure can be diagnosed.
 exports.sendEmail = async (email, template, variables = {}) => {
   lastEmailError = null;
+  if (!email || (Array.isArray(email) && email.length === 0)) return false;
+
+  const status = exports.getEmailConfigStatus();
+  if (!status.configured) {
+    lastEmailError =
+      "Email is not configured on the server: set BREVO_API_KEY + BREVO_SENDER_EMAIL (verified sender) or EMAIL_USER + EMAIL_PASSWORD";
+    console.error(`[Email] SEND FAILED (not configured) subject="${template?.subject || ""}": ${lastEmailError}`);
+    return false;
+  }
+
   try {
-    if (!email || (Array.isArray(email) && email.length === 0)) return false;
-
-    if (process.env.BREVO_API_KEY) {
+    if (status.provider === "brevo") {
       await sendViaBrevo({ to: email, ...template });
-      return true;
+    } else {
+      await sendViaSmtp(email, template);
     }
-
-    if (!process.env.EMAIL_USER) {
-      lastEmailError = "Email is not configured on the server: BREVO_API_KEY is missing";
-      console.warn(`[Email] ${lastEmailError}`);
-      return false;
-    }
-
-    const { replyTo, ...rest } = template;
-    await transporter.sendMail({
-      from: process.env.EMAIL_FROM || process.env.EMAIL_USER,
-      to: email,
-      ...(replyTo ? { replyTo } : {}),
-      ...rest,
-    });
     return true;
   } catch (error) {
     lastEmailError = error.message || String(error);
-    console.error("[Email] Send failed:", lastEmailError);
+    const hint = deliveryHint(error);
+    console.error(
+      `[Email] SEND FAILED via ${status.provider} sender=${status.sender} subject="${template?.subject || ""}": ${lastEmailError}` +
+      (hint ? `\n[Email] Likely fix: ${hint}` : ""),
+    );
+    // Brevo rejected it but SMTP credentials exist — one fallback attempt
+    // beats silently dropping a password-reset code / order email.
+    if (status.provider === "brevo" && smtpConfigured()) {
+      try {
+        await sendViaSmtp(email, template);
+        console.warn("[Email] Delivered via SMTP fallback after Brevo failure — fix the Brevo config above.");
+        lastEmailError = null;
+        return true;
+      } catch (smtpError) {
+        const smtpHint = deliveryHint(smtpError);
+        console.error(
+          `[Email] SMTP fallback also failed: ${smtpError.message || smtpError}` +
+          (smtpHint ? `\n[Email] Likely fix: ${smtpHint}` : ""),
+        );
+        lastEmailError = `${lastEmailError} | SMTP fallback: ${smtpError.message || smtpError}`;
+      }
+    }
     return false;
   }
 };
