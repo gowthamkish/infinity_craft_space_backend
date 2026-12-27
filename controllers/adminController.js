@@ -2,6 +2,7 @@ const bcrypt = require("bcryptjs");
 const User = require("../models/User");
 const Product = require("../models/Product");
 const { attachItemImages } = require("../utils/orderImages");
+const { getOrderCustomer, withCustomerFields } = require("../utils/orderCustomer");
 const Order = require("../models/Order");
 const Notification = require("../models/Notification");
 const { cache } = require("../utils/cache");
@@ -198,11 +199,15 @@ const getAllOrders = async (req, res) => {
 
     // Guest orders have userId: null and carry guestContact { name, email,
     // phone } instead — the admin UI should display that when userId is null.
-    const orders = await Order.find({})
-      .populate("userId", "username email isAdmin")
+    const rawOrders = await Order.find({})
+      .populate("userId", "username email phone isAdmin")
       .sort({ createdAt: -1 })
       .lean();
-    await attachItemImages(orders);
+    await attachItemImages(rawOrders);
+    // Flat customerName/customerEmail/customerPhone/isGuest for the admin UI
+    // (registered: populated user; guest: guestContact). Without these the
+    // orders list rendered "Unknown" for every customer.
+    const orders = rawOrders.map(withCustomerFields);
 
     const result = { success: true, count: orders.length, orders };
     await cache.set("admin:all_orders", result, 30); // 30s cache
@@ -275,7 +280,7 @@ const getAnalyticsSummary = async (req, res) => {
         { $group: { _id: null, total: { $sum: "$totalAmount" } } },
       ]),
       Order.find()
-        .populate("userId", "username email")
+        .populate("userId", "username email phone")
         .sort({ createdAt: -1 })
         .limit(10)
         .lean(),
@@ -305,20 +310,21 @@ const getAnalyticsSummary = async (req, res) => {
         currentMonthRevenue: currentRevenue,
         previousMonthRevenue: prevRevenue,
       },
-      recentOrders: recentOrders.map((order) => ({
+      recentOrders: recentOrders.map((order) => {
+        const customer = getOrderCustomer(order);
+        return {
         _id: order._id,
         orderId: order.razorpayOrderId || order._id,
-        customer:
-          order.userId?.username || order.userId?.email ||
-          order.guestContact?.name || order.guestContact?.email || "Guest",
-        customerEmail: order.userId?.email || order.guestContact?.email || null,
-        customerPhone: order.guestContact?.phone || order.shippingAddress?.phone || null,
-        isGuest: !order.userId,
+        customer: customer.name,
+        customerEmail: customer.email,
+        customerPhone: customer.phone,
+        isGuest: customer.isGuest,
         total: order.totalAmount,
         status: order.status,
         date: order.createdAt,
         itemCount: order.items?.length || 0,
-      })),
+        };
+      }),
     };
 
     await cache.set(cacheKey, result, 120); // 2 min
