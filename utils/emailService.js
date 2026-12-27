@@ -188,15 +188,34 @@ const smtpConfigured = () =>
  * secrets — provider + sender only, so a broken setup is diagnosable
  * without opening the host's env panel.
  */
+// Sending from a free mailbox (Gmail/Yahoo/Outlook...) can never pass
+// DKIM/SPF/DMARC alignment for our own domain: Brevo then only delivers
+// to recipients verified in the Brevo account, and mailbox providers
+// spam-filter or reject the rest. The fix is Brevo domain authentication
+// for infinitycraftspace.com + a sender on that domain — see
+// docs/email-setup.md. Surfaced on /health so it cannot regress silently.
+const FREE_MAILBOX_DOMAINS = new Set([
+  "gmail.com", "googlemail.com", "yahoo.com", "yahoo.in", "outlook.com",
+  "hotmail.com", "live.com", "icloud.com", "rediffmail.com", "aol.com",
+]);
+const senderWarning = (sender) => {
+  const domain = String(sender || "").split("@")[1]?.toLowerCase();
+  return domain && FREE_MAILBOX_DOMAINS.has(domain)
+    ? `Sender is a free mailbox (${domain}) — Brevo will only deliver to Brevo-verified recipients. Authenticate infinitycraftspace.com in Brevo and set BREVO_SENDER_EMAIL to an address on that domain (docs/email-setup.md).`
+    : null;
+};
+
 exports.getEmailConfigStatus = () => {
   const provider = brevoApiKey() ? "brevo" : smtpConfigured() ? "smtp" : "none";
+  const sender = provider === "brevo" ? senderIdentity().email
+    : provider === "smtp" ? (process.env.EMAIL_FROM || process.env.EMAIL_USER)
+    : null;
   return {
     configured: provider !== "none",
     provider,
-    sender: provider === "brevo" ? senderIdentity().email
-      : provider === "smtp" ? (process.env.EMAIL_FROM || process.env.EMAIL_USER)
-      : null,
+    sender,
     smtpFallback: provider === "brevo" && smtpConfigured(),
+    warning: senderWarning(sender),
   };
 };
 
@@ -205,6 +224,7 @@ exports.logEmailConfigStatus = () => {
   const s = exports.getEmailConfigStatus();
   if (s.configured) {
     console.log(`[Email] Configured via ${s.provider}, sender ${s.sender}${s.smtpFallback ? " (SMTP fallback available)" : ""}`);
+    if (s.warning) console.warn(`[Email] WARNING: ${s.warning}`);
   } else {
     console.error(
       "[Email] NOT CONFIGURED — no email will be delivered (order confirmations, password-reset codes). " +
@@ -277,11 +297,15 @@ exports.sendEmail = async (email, template, variables = {}) => {
     return false;
   }
 
+  // Sender will be support@infinitycraftspace.com (no mailbox needed to
+  // send); replies must still land in the monitored shop inbox unless a
+  // template sets its own replyTo (e.g. shop notifications -> customer).
+  const withReplyTo = { replyTo: SHOP_EMAIL(), ...template };
   try {
     if (status.provider === "brevo") {
-      await sendViaBrevo({ to: email, ...template });
+      await sendViaBrevo({ to: email, ...withReplyTo });
     } else {
-      await sendViaSmtp(email, template);
+      await sendViaSmtp(email, withReplyTo);
     }
     return true;
   } catch (error) {
@@ -295,7 +319,7 @@ exports.sendEmail = async (email, template, variables = {}) => {
     // beats silently dropping a password-reset code / order email.
     if (status.provider === "brevo" && smtpConfigured()) {
       try {
-        await sendViaSmtp(email, template);
+        await sendViaSmtp(email, withReplyTo);
         console.warn("[Email] Delivered via SMTP fallback after Brevo failure — fix the Brevo config above.");
         lastEmailError = null;
         return true;
