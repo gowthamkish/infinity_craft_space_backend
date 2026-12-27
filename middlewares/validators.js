@@ -1,4 +1,15 @@
 const { body, param, query, validationResult } = require("express-validator");
+const { normalizeEmailAddress } = require("../utils/emailAddress");
+
+// Trim + lowercase ONLY. Never .normalizeEmail(): validator.js defaults
+// strip dots/"+tag" from Gmail addresses, silently storing a different
+// address than the customer entered (see utils/emailAddress.js).
+const emailField = () =>
+  body("email")
+    .trim()
+    .isEmail()
+    .withMessage("Please provide a valid email address")
+    .customSanitizer((value) => normalizeEmailAddress(value));
 
 // Password validation regex
 // At least 8 characters, 1 uppercase, 1 lowercase, 1 number, 1 special character
@@ -30,11 +41,7 @@ const registerValidation = [
     .withMessage("Username can only contain letters, numbers, and underscores")
     .escape(),
 
-  body("email")
-    .trim()
-    .isEmail()
-    .withMessage("Please provide a valid email address")
-    .normalizeEmail()
+  emailField()
     .isLength({ max: 100 })
     .withMessage("Email must not exceed 100 characters"),
 
@@ -57,11 +64,7 @@ const registerValidation = [
 
 // User login validation
 const loginValidation = [
-  body("email")
-    .trim()
-    .isEmail()
-    .withMessage("Please provide a valid email address")
-    .normalizeEmail(),
+  emailField(),
 
   body("password").notEmpty().withMessage("Password is required"),
 

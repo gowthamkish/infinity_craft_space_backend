@@ -13,6 +13,11 @@ const { issueTokens, revokeRefreshToken, setAuthCookies, clearAuthCookies } = re
 const { isCapacitorClient, refreshTokenBodyField } = require("../utils/clientPlatform");
 
 const { SECURITY_QUESTIONS } = require("../utils/securityQuestions");
+const {
+  normalizeEmailAddress,
+  gmailCanonical,
+  findUserByEmail,
+} = require("../utils/emailAddress");
 
 const normaliseAnswer = (str) => str.trim().toLowerCase().replace(/\s+/g, " ");
 const MIN_SECURITY_ANSWER_LENGTH = 4;
@@ -29,7 +34,9 @@ const getDummyPasswordHash = () => {
 
 const register = async (req, res) => {
   try {
-    const { username, email, password, securityQuestions: sqRaw } = req.body;
+    const { username, password, securityQuestions: sqRaw } = req.body;
+    // Stored exactly as entered (trim + lowercase; dots/plus preserved).
+    const email = normalizeEmailAddress(req.body.email);
 
     // Security questions are deprecated (recovery is by emailed reset
     // code now): they are optional at registration. Old app versions
@@ -109,7 +116,9 @@ const LOCK_TIME_MS = 15 * 60 * 1000; // 15 minutes
 const login = async (req, res) => {
   try {
     const plainPassword = req.body.password;
-    const user = await User.findOne({ email: req.body.email });
+    // Exact match first; Gmail dot/plus variants fall back to the
+    // legacy dotless-stored account (see utils/emailAddress.js).
+    const user = await findUserByEmail(User, req.body.email);
 
     if (!user) {
       // Spend the same bcrypt time as a real comparison (enumeration defence).
@@ -240,6 +249,10 @@ const deleteAccount = async (req, res) => {
 
     const userId = user._id;
     const email = user.email;
+    // Related rows may hold a Gmail dot/plus variant of the stored
+    // address (e.g. subscribed with dots, account stored dotless).
+    const canonical = gmailCanonical(email);
+    const emailVariants = [...new Set([normalizeEmailAddress(email), canonical].filter(Boolean))];
 
     // Delete/anonymise personal data in other collections first, and only
     // tombstone the user last: if anything fails part-way, the customer can
@@ -248,8 +261,10 @@ const deleteAccount = async (req, res) => {
       Cart.deleteMany({ userId: String(userId) }),
       PushToken.deleteMany({ user: userId }),
       AbandonedCart.deleteMany({ user: userId }),
-      StockAlert.deleteMany({ $or: [{ userId }, { email }] }),
-      NewsletterSubscriber.deleteMany({ email: String(email).toLowerCase() }),
+      StockAlert.deleteMany({
+        $or: [{ userId }, { email: { $in: emailVariants } }],
+      }),
+      NewsletterSubscriber.deleteMany({ email: { $in: emailVariants } }),
       ChatLog.deleteMany({ userId }),
       // Q&A stores a denormalised display name + email on the question and a
       // display name on each answer.
