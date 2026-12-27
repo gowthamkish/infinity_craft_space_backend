@@ -6,6 +6,7 @@ const { getOrderCustomer, withCustomerFields } = require("../utils/orderCustomer
 const Order = require("../models/Order");
 const Notification = require("../models/Notification");
 const { cache } = require("../utils/cache");
+const { normalizeEmailAddress } = require("../utils/emailAddress");
 
 const getDashboard = async (req, res) => {
   try {
@@ -119,9 +120,14 @@ const updateUser = async (req, res) => {
     if (!user) return res.status(404).json({ success: false, error: "User not found" });
 
     if (email) {
-      const exists = await User.findOne({ email, _id: { $ne: id } });
+      // Trim + lowercase only; dots/plus preserved as entered.
+      const normalizedEmail = normalizeEmailAddress(email);
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(normalizedEmail)) {
+        return res.status(400).json({ success: false, error: "Please provide a valid email address" });
+      }
+      const exists = await User.findOne({ email: normalizedEmail, _id: { $ne: id } });
       if (exists) return res.status(400).json({ success: false, error: "Email already in use by another account" });
-      user.email = email;
+      user.email = normalizedEmail;
     }
     if (password) {
       if (password.length < 6) return res.status(400).json({ success: false, error: "Password must be at least 6 characters" });

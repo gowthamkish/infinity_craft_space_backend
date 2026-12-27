@@ -118,10 +118,10 @@ test("success deletes personal data and tombstones the user", async () => {
   assert.deepEqual(byLabel("AbandonedCart.deleteMany"), [[{ user: USER_ID }]]);
   assert.deepEqual(byLabel("ChatLog.deleteMany"), [[{ userId: USER_ID }]]);
   assert.deepEqual(byLabel("StockAlert.deleteMany"), [
-    [{ $or: [{ userId: USER_ID }, { email: "priya@example.com" }] }],
+    [{ $or: [{ userId: USER_ID }, { email: { $in: ["priya@example.com"] } }] }],
   ]);
   assert.deepEqual(byLabel("NewsletterSubscriber.deleteMany"), [
-    [{ email: "priya@example.com" }],
+    [{ email: { $in: ["priya@example.com"] } }],
   ]);
 
   // Q&A display name/email anonymised on questions and answers.

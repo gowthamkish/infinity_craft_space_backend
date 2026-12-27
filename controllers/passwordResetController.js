@@ -4,6 +4,10 @@ const User = require("../models/User");
 const PasswordResetLog = require("../models/PasswordResetLog");
 const emailService = require("../utils/emailService");
 const { passwordRegex } = require("../middlewares/validators");
+const {
+  normalizeEmailAddress,
+  findUserByEmail,
+} = require("../utils/emailAddress");
 
 /**
  * Password recovery via emailed one-time code (OTP).
@@ -33,8 +37,10 @@ const GENERIC_FORGOT = {
 const GENERIC_RESET_ERROR =
   "Invalid or expired reset code. Please request a new code.";
 
-const normaliseEmail = (value) =>
-  typeof value === "string" ? value.trim().toLowerCase() : "";
+// Trim + lowercase, dots preserved. Lookup falls back to Gmail
+// dot/plus variants so legacy dotless-stored accounts are found when
+// the customer enters their dotted address (utils/emailAddress.js).
+const normaliseEmail = normalizeEmailAddress;
 
 // Non-blocking audit log (identifier stored only as a SHA-256 hash).
 const auditLog = async (action, ip, ua, userId = null, identifier = null) => {
@@ -65,7 +71,7 @@ const forgotPassword = async (req, res) => {
   try {
     const user =
       email && email.includes("@")
-        ? await User.findOne({ email }).select("_id email username deletedAt")
+        ? await findUserByEmail(User, email, "_id email username deletedAt")
         : null;
     const account = user && !user.deletedAt ? user : null;
 
@@ -154,7 +160,9 @@ const resetPassword = async (req, res) => {
 
   try {
     // passwordResetOtpHash / previousPasswordHash are select:false.
-    const user = await User.findOne({ email }).select(
+    const user = await findUserByEmail(
+      User,
+      email,
       "+passwordResetOtpHash +previousPasswordHash",
     );
 

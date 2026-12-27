@@ -746,10 +746,10 @@ router.post("/:id/notify", async (req, res) => {
     }
 
     await StockAlert.findOneAndUpdate(
-      { productId: req.params.id, email: email.toLowerCase() },
+      { productId: req.params.id, email: email.trim().toLowerCase() },
       {
         productId: req.params.id,
-        email: email.toLowerCase(),
+        email: email.trim().toLowerCase(),
         userId: req.user?._id || null,
         notifiedAt: null,
       },
@@ -769,7 +769,7 @@ router.post("/:id/notify", async (req, res) => {
 router.delete("/:id/notify", async (req, res) => {
   try {
     const { email } = req.body;
-    await StockAlert.deleteOne({ productId: req.params.id, email: (email || "").toLowerCase() });
+    await StockAlert.deleteOne({ productId: req.params.id, email: String(email || "").trim().toLowerCase() });
     res.json({ success: true, message: "Notification cancelled." });
   } catch (err) {
     res.status(500).json({ success: false, error: "Failed to cancel alert" });
