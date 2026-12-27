@@ -11,6 +11,8 @@ const express = require("express");
 const router = express.Router();
 const Product = require("../models/Product");
 const BlogPost = require("../models/BlogPost");
+const Category = require("../models/Category");
+const { categorySitemapPages } = require("../utils/categorySlug");
 
 // The pages declare https://infinitycraftspace.com (no "www") as their canonical address, so every server-built URL must
 // use it too — even if a setting on the host says www.
@@ -24,6 +26,7 @@ let cacheExpiry = 0;
 const STATIC_PAGES = [
   { loc: "/",                changefreq: "daily",   priority: "1.0" },
   { loc: "/products",        changefreq: "daily",   priority: "0.9" },
+  { loc: "/categories",      changefreq: "weekly",  priority: "0.6" },
   { loc: "/blog",            changefreq: "weekly",  priority: "0.7" },
   { loc: "/contact-us",       changefreq: "monthly", priority: "0.4" },
   { loc: "/return-policy",   changefreq: "monthly", priority: "0.3" },
@@ -97,7 +100,19 @@ router.get("/sitemap.xml", async (_req, res) => {
         priority: "0.6",
       }));
 
-    const xml = buildXml([...STATIC_PAGES, ...productPages, ...blogPages]);
+    // Category landing pages (/category/:slug). A failure here must not
+    // take down the whole sitemap — products/blog still serve.
+    let categoryPages = [];
+    try {
+      const categories = await Category.find({ isActive: true })
+        .select("name isActive updatedAt")
+        .lean();
+      categoryPages = categorySitemapPages(categories);
+    } catch (err) {
+      console.error("[Sitemap] Category pages skipped:", err.message);
+    }
+
+    const xml = buildXml([...STATIC_PAGES, ...categoryPages, ...productPages, ...blogPages]);
 
     cachedXml = xml;
     cacheExpiry = Date.now() + CACHE_TTL_MS;
