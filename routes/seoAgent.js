@@ -5,6 +5,7 @@
  *   POST /api/seo-agent/run               start an audit now
  *   POST /api/seo-agent/suggest/:id       AI suggestions for one product (not saved)
  *   POST /api/seo-agent/apply/:id         save the approved suggestions to the product
+ *   POST /api/seo-agent/bulk-fix          fill empty keywords/meta for all products (dry-run by default)
  *   POST /api/seo-agent/ask               ask a question about the audit
  *   GET|POST /api/seo-agent/tick          weekly check for an external pinger (x-cron-secret)
  */
@@ -17,6 +18,7 @@ const { protect, isAdmin } = require("../middlewares/authMiddleware");
 const Product = require("../models/Product");
 const agent = require("../services/seoAgent");
 const { suggestForProduct, answerQuestion, MODEL } = require("../services/seoSuggest");
+const { applyBulkFix } = require("../services/seoBulkFix");
 
 const safeEqual = (a, b) => {
   const x = Buffer.from(String(a || "")), y = Buffer.from(String(b || ""));
@@ -108,6 +110,25 @@ router.post("/apply/:id", async (req, res) => {
   } catch (e) {
     console.error("[SeoAgent] apply failed:", e.message);
     res.status(500).json({ success: false, message: "Could not save the changes" });
+  }
+});
+
+// Bulk fill of empty SEO fields. Dry-run unless dryRun is explicitly false;
+// descriptions are only written (into empty/<20-char ones) when
+// applyDescriptions is explicitly true. See services/seoBulkFix.js for the
+// report shape.
+const bulkLimiter = rateLimit({ windowMs: 10 * 60 * 1000, max: 20, standardHeaders: true, legacyHeaders: false, message: { success: false, message: "Too many bulk-fix requests — please wait a few minutes." } });
+router.post("/bulk-fix", bulkLimiter, async (req, res) => {
+  const b = req.body ?? {};
+  if (typeof b !== "object" || Array.isArray(b)) return res.status(400).json({ success: false, message: "Request body must be an object" });
+  if (b.dryRun !== undefined && typeof b.dryRun !== "boolean") return res.status(400).json({ success: false, message: "dryRun must be true or false" });
+  if (b.applyDescriptions !== undefined && typeof b.applyDescriptions !== "boolean") return res.status(400).json({ success: false, message: "applyDescriptions must be true or false" });
+  try {
+    const report = await applyBulkFix({ dryRun: b.dryRun !== false, applyDescriptions: b.applyDescriptions === true });
+    res.json({ success: true, ...report });
+  } catch (e) {
+    console.error("[SeoAgent] bulk-fix failed:", e.message);
+    res.status(500).json({ success: false, message: "Could not run the bulk SEO fix" });
   }
 });
 

@@ -40,7 +40,13 @@ function escapeXml(str) {
 }
 
 function buildXml(pages) {
-  const urls = pages
+  const seen = new Set();
+  const unique = pages.filter(({ loc }) => {
+    if (!loc || seen.has(loc)) return false; // dedupe: first entry for a URL wins
+    seen.add(loc);
+    return true;
+  });
+  const urls = unique
     .map(({ loc, lastmod, changefreq, priority }) => {
       return [
         "  <url>",
@@ -60,6 +66,7 @@ function buildXml(pages) {
 
 router.get("/sitemap.xml", async (_req, res) => {
   res.setHeader("Content-Type", "application/xml; charset=utf-8");
+  res.setHeader("Cache-Control", "public, max-age=1800, stale-while-revalidate=86400");
 
   // Serve from cache if fresh
   if (cachedXml && Date.now() < cacheExpiry) {
@@ -71,20 +78,24 @@ router.get("/sitemap.xml", async (_req, res) => {
       .select("_id slug updatedAt")
       .lean();
 
-    const productPages = products.map((p) => ({
-      loc: `/product/${p.slug || p._id}`, // matches the real route + canonical
-      lastmod: p.updatedAt ? new Date(p.updatedAt).toISOString().split("T")[0] : undefined,
-      changefreq: "weekly",
-      priority: "0.8",
-    }));
+    const productPages = products
+      .filter((p) => p.slug || p._id)
+      .map((p) => ({
+        loc: `/product/${encodeURIComponent(p.slug || p._id)}`, // matches the real route + canonical
+        lastmod: p.updatedAt ? new Date(p.updatedAt).toISOString().split("T")[0] : undefined,
+        changefreq: "weekly",
+        priority: "0.8",
+      }));
 
     const posts = await BlogPost.find({ status: "published" }).select("slug updatedAt").lean();
-    const blogPages = posts.map((p) => ({
-      loc: `/blog/${p.slug}`,
-      lastmod: p.updatedAt ? new Date(p.updatedAt).toISOString().split("T")[0] : undefined,
-      changefreq: "monthly",
-      priority: "0.6",
-    }));
+    const blogPages = posts
+      .filter((p) => typeof p.slug === "string" && p.slug.trim()) // no slug = no real URL, skip
+      .map((p) => ({
+        loc: `/blog/${encodeURIComponent(p.slug.trim())}`,
+        lastmod: p.updatedAt ? new Date(p.updatedAt).toISOString().split("T")[0] : undefined,
+        changefreq: "monthly",
+        priority: "0.6",
+      }));
 
     const xml = buildXml([...STATIC_PAGES, ...productPages, ...blogPages]);
 
@@ -99,4 +110,5 @@ router.get("/sitemap.xml", async (_req, res) => {
   }
 });
 
+router.buildXml = buildXml; // exposed for tests
 module.exports = router;
