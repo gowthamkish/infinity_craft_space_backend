@@ -71,11 +71,14 @@ function productIssues(p, ctx = {}) {
 
   if (!(Number(p.price) > 0)) out.push(issue("no_price", "critical", "Price is missing or zero — Google can't show price in results.", "Set the price."));
 
+  // Missing meta/keywords are only "info" now: the prerendered page served to
+  // crawlers fills them with a deterministic auto-generated fallback (from the
+  // product's own name/category/colours), and Fix all stores generated values.
   const hasSeoDesc = Boolean(p.seoDescription && p.seoDescription.trim().length >= 50);
-  if (!hasSeoDesc && desc) out.push(issue("no_meta_description", desc.length > 160 ? "warning" : "info", desc.length > 160 ? "No search-result summary — Google will cut the long description at a random point." : "No dedicated search-result summary (the description is used instead).", "Add a 120–155 character summary (✨ Suggest SEO writes one)."));
-  else if (hasSeoDesc && p.seoDescription.length > 165) out.push(issue("long_meta_description", "info", "Search-result summary is longer than 160 characters and will be cut off.", "Shorten it to 155 characters."));
+  if (!hasSeoDesc) out.push(issue("no_meta_description", "info", "No stored search-result summary — an auto-generated fallback summary is served to crawlers instead.", "Use Fix all in SEO Health to fill a 120–155 character summary for every product at once, or ✨ Suggest SEO for a hand-written one for this product."));
+  else if (p.seoDescription.length > 165) out.push(issue("long_meta_description", "info", "Search-result summary is longer than 160 characters and will be cut off.", "Shorten it to 155 characters."));
 
-  if (!p.seoKeywords || p.seoKeywords.length === 0) out.push(issue("no_keywords", "warning", "No search keywords set for this product.", "Add 6–10 phrases shoppers would type (✨ Suggest SEO)."));
+  if (!p.seoKeywords || p.seoKeywords.length === 0) out.push(issue("no_keywords", "info", "No stored search keywords — auto-generated fallback keywords are served to crawlers instead.", "Use Fix all in SEO Health to fill 6–10 keyword phrases for every product at once, or ✨ Suggest SEO for this product."));
 
   const titleLen = (p.seoTitle?.trim() || `${p.name} - Infinity Craft Space`).length;
   if (titleLen > 62) out.push(issue("long_title", "info", `Page title is ${titleLen} characters — Google cuts titles at about 60.`, "Shorten the name, or set a custom search title."));
@@ -205,6 +208,11 @@ function parseRobots(text) {
   return { sitemaps, blocksAll };
 }
 
+/** The sitemap is dynamic (routes/sitemap.js): built from the database on request, cached 30 minutes. */
+const DYNAMIC_SITEMAP_FIX =
+  "No website redeploy or sitemap regeneration is needed: the server builds sitemap.xml dynamically from the database (all active products + published blog posts, cached 30 minutes). " +
+  "If this check still shows a problem after 30 minutes, make sure the website host routes /sitemap.xml to the server's dynamic sitemap instead of an old static file, then resubmit it in Google Search Console.";
+
 async function checkIndexing(products, publishedPosts) {
   const origin = SITE_ORIGIN();
   const host = new URL(origin).host;
@@ -224,7 +232,7 @@ async function checkIndexing(products, publishedPosts) {
   const sm = await timedFetch(`${origin}/sitemap.xml`);
   const sitemapOk = sm.ok && /<urlset|<sitemapindex/.test(sm.text || "");
   if (!sitemapOk) {
-    checks.push(check("sitemap_reachable", "fail", "Google can't read your sitemap", `${origin}/sitemap.xml returned ${sm.status || sm.error}.`, "Serve a valid sitemap.xml at that address."));
+    checks.push(check("sitemap_reachable", "fail", "Google can't read your sitemap", `${origin}/sitemap.xml returned ${sm.status || sm.error}.`, DYNAMIC_SITEMAP_FIX));
   } else {
     const urls = parseSitemap(sm.text);
     const locSet = new Set(urls.map((u) => norm(u.loc)));
@@ -235,25 +243,25 @@ async function checkIndexing(products, publishedPosts) {
     const missing = expected.filter((u) => !locSet.has(u));
     const coverage = expected.length ? Math.round(((expected.length - missing.length) / expected.length) * 100) : 100;
     if (expected.length === 0) checks.push(check("sitemap_products", "pass", "No products to list yet", ""));
-    else if (coverage < 50) checks.push(check("sitemap_products", "fail", `Your sitemap lists only ${expected.length - missing.length} of ${expected.length} products`, `Google is told about ${coverage}% of your products. The sitemap it reads is probably an old static file: your server can build a complete one (${expected.length} product pages), but it isn't the one served at ${origin}/sitemap.xml.`, `Redeploy the website: its build now regenerates sitemap.xml from your live product list (scripts/generate-sitemap.mjs). Then submit ${origin}/sitemap.xml in Google Search Console. Redeploy again after adding many new products to keep it current.`));
-    else if (coverage < 100) checks.push(check("sitemap_products", "warn", `${missing.length} product${missing.length > 1 ? "s are" : " is"} missing from the sitemap`, `Coverage is ${coverage}%.`, "Regenerate/redeploy the sitemap so every active product is listed."));
+    else if (coverage < 50) checks.push(check("sitemap_products", "fail", `Your sitemap lists only ${expected.length - missing.length} of ${expected.length} products`, `Google is told about ${coverage}% of your products. The sitemap it reads is probably an old static file: your server builds a complete dynamic one (${expected.length} product pages), but it isn't the one served at ${origin}/sitemap.xml.`, DYNAMIC_SITEMAP_FIX));
+    else if (coverage < 100) checks.push(check("sitemap_products", "warn", `${missing.length} product${missing.length > 1 ? "s are" : " is"} missing from the sitemap`, `Coverage is ${coverage}%. New products appear in the dynamic sitemap within its 30-minute cache.`, DYNAMIC_SITEMAP_FIX));
     else checks.push(check("sitemap_products", "pass", "Every product is in the sitemap", `${expected.length} of ${expected.length} products listed.`));
 
     // Blog
     if (publishedPosts.length > 0) {
       const blogMissing = publishedPosts.filter((p) => !locSet.has(norm(`${origin}/blog/${p.slug}`))).length;
-      checks.push(blogMissing ? check("sitemap_blog", blogMissing === publishedPosts.length ? "fail" : "warn", `${blogMissing} of ${publishedPosts.length} blog posts missing from the sitemap`, "Google may take much longer to find new posts.", "Redeploy the website so the sitemap is regenerated with your blog posts (it is rebuilt on every deploy).") : check("sitemap_blog", "pass", "Blog posts are in the sitemap", `${publishedPosts.length} listed.`));
+      checks.push(blogMissing ? check("sitemap_blog", blogMissing === publishedPosts.length ? "fail" : "warn", `${blogMissing} of ${publishedPosts.length} blog posts missing from the sitemap`, "Google may take much longer to find new posts. Published posts are added to the dynamic sitemap automatically (30-minute cache).", DYNAMIC_SITEMAP_FIX) : check("sitemap_blog", "pass", "Blog posts are in the sitemap", `${publishedPosts.length} listed.`));
     }
 
     // Stale entries (pages that no longer exist) and host consistency
     const liveSet = new Set([...expected, ...publishedPosts.map((p) => norm(`${origin}/blog/${p.slug}`))]);
     const stale = urls.filter((u) => /\/(product|blog)\//.test(u.loc) && !liveSet.has(norm(u.loc)));
-    if (stale.length) checks.push(check("sitemap_stale", "warn", `${stale.length} sitemap URL${stale.length > 1 ? "s" : ""} point to pages that no longer exist`, stale.slice(0, 3).map((u) => u.loc).join(", "), "Redeploy the website to regenerate the sitemap from the current product list."));
+    if (stale.length) checks.push(check("sitemap_stale", "warn", `${stale.length} sitemap URL${stale.length > 1 ? "s" : ""} point to pages that no longer exist`, stale.slice(0, 3).map((u) => u.loc).join(", "), DYNAMIC_SITEMAP_FIX));
     const hosts = [...new Set(urls.map((u) => { try { return new URL(u.loc).host; } catch { return "?"; } }))];
-    if (hosts.some((h) => h !== host)) checks.push(check("sitemap_host", "fail", "Sitemap uses a different web address than your pages", `Sitemap URLs use ${hosts.join(", ")} but your pages declare ${host} as the main address — Google may ignore these entries.`, `Redeploy the website (its build rewrites the sitemap to ${origin}), and set SITE_URL=${origin} on the server.`));
+    if (hosts.some((h) => h !== host)) checks.push(check("sitemap_host", "fail", "Sitemap uses a different web address than your pages", `Sitemap URLs use ${hosts.join(", ")} but your pages declare ${host} as the main address — Google may ignore these entries.`, `The dynamic sitemap uses the server's SITE_URL setting: set SITE_URL=${origin} on Render and redeploy/restart the server (no website redeploy needed). ${DYNAMIC_SITEMAP_FIX}`));
     else checks.push(check("sitemap_host", "pass", "Sitemap addresses match your site", host));
     const latest = urls.map((u) => u.lastmod).filter(Boolean).sort().pop();
-    if (latest && Date.now() - new Date(latest).getTime() > 45 * 86400000) checks.push(check("sitemap_fresh", "warn", "The sitemap hasn't been updated for over 45 days", `Latest entry: ${latest}.`, "Redeploy the website: the sitemap is regenerated from your products on every deploy."));
+    if (latest && Date.now() - new Date(latest).getTime() > 45 * 86400000) checks.push(check("sitemap_fresh", "warn", "No product or blog post in the sitemap was edited in over 45 days", `Latest entry: ${latest}. The sitemap itself is dynamic, so this usually just means nothing was edited recently — it is not stale by itself.`, DYNAMIC_SITEMAP_FIX));
   }
 
   // Home page as a crawler sees it
@@ -293,6 +301,14 @@ async function checkIndexing(products, publishedPosts) {
 // ── 4. Performance ───────────────────────────────────────────────────────────
 
 const psiRating = (score) => (score >= 90 ? "pass" : score >= 50 ? "warn" : "fail");
+
+const PAGESPEED_SETUP_FIX =
+  "Exact steps: 1) Go to console.cloud.google.com and pick (or create) a project. " +
+  "2) APIs & Services → Library → search “PageSpeed Insights API” → Enable. " +
+  "3) APIs & Services → Credentials → Create credentials → API key. " +
+  "4) Open the new key and restrict it to the PageSpeed Insights API (API restrictions → Restrict key). " +
+  "5) On Render, set PAGESPEED_API_KEY to that key for the backend service. " +
+  "6) Redeploy/restart the backend, then run this audit again — the phone speed score will appear here.";
 
 async function pageSpeed(url, key) {
   const api = `https://www.googleapis.com/pagespeedonline/v5/runPagespeed?url=${encodeURIComponent(url)}&strategy=mobile&category=performance&key=${encodeURIComponent(key)}`;
@@ -339,7 +355,7 @@ async function checkPerformance(products) {
   // Full Lighthouse test, if the owner added a free Google key
   const key = process.env.PAGESPEED_API_KEY;
   if (!key) {
-    checks.push(check("pagespeed", "info", "Full Google PageSpeed test is switched off", "A free Google key is needed to measure real-world loading speed (Core Web Vitals) on a phone.", "Create a free PageSpeed Insights API key in Google Cloud and set PAGESPEED_API_KEY on the server."));
+    checks.push(check("pagespeed", "info", "Full Google PageSpeed test is switched off", "A free Google key is needed to measure real-world loading speed (Core Web Vitals) on a phone.", PAGESPEED_SETUP_FIX));
   } else {
     const urls = [`${origin}/`, ...(products[0] ? [`${origin}${productPath(products[0])}`] : [])];
     out.lighthouse = await Promise.all(urls.map((u) => pageSpeed(u, key)));
@@ -418,4 +434,4 @@ async function runAudit() {
   };
 }
 
-module.exports = { runAudit, auditProducts, productIssues, parseSitemap, parseRobots, htmlMeta, scoreReport, topActions, SITE_ORIGIN };
+module.exports = { runAudit, auditProducts, productIssues, parseSitemap, parseRobots, htmlMeta, scoreReport, topActions, SITE_ORIGIN, DYNAMIC_SITEMAP_FIX, PAGESPEED_SETUP_FIX };

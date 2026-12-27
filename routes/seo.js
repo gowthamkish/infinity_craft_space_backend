@@ -16,6 +16,7 @@ const mongoose = require("mongoose");
 const Product = require("../models/Product");
 const Category = require("../models/Category");
 const { buildProductFaq, faqJsonLd } = require("../utils/productFaq");
+const { effectiveMetaDescription, effectiveKeywords, buildDescriptionDraft, cleanText } = require("../utils/seoFallback");
 const router = express.Router();
 
 // The pages declare https://infinitycraftspace.com (no "www") as their canonical address, so every server-built URL must
@@ -42,12 +43,13 @@ const organization = {
   sameAs: ["https://www.instagram.com/infinity_craft_space", "https://facebook.com/infinitycraftspace"],
 };
 
-function page({ title, description, canonical, image, ogType = "website", body, schema }) {
+function page({ title, description, keywords, canonical, image, ogType = "website", body, schema }) {
   return `<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(trunc(title, 70))}</title>
 <meta name="description" content="${esc(trunc(description, 160))}">
+${keywords?.length ? `<meta name="keywords" content="${esc(keywords.join(", "))}">` : ""}
 <link rel="canonical" href="${esc(canonical)}">
 <meta property="og:title" content="${esc(title)}"><meta property="og:description" content="${esc(trunc(description, 200))}">
 <meta property="og:type" content="${ogType}"><meta property="og:url" content="${esc(canonical)}">
@@ -79,7 +81,9 @@ function productSchema(p, url) {
     "@type": "Product",
     "@id": `${url}#product`,
     name: p.name,
-    description: p.description || `${p.name} from ${SITE_NAME}`,
+    // Thin/missing descriptions fall back to a draft built from stored facts
+    // (name/category/colours/customisable) so the schema is never near-empty.
+    description: cleanText(p.description).length >= 20 ? p.description : buildDescriptionDraft(p) || effectiveMetaDescription(p),
     image: (p.images?.length ? p.images.map((i) => i.url) : [imageOf(p)]).filter(Boolean),
     sku: p.sku || String(p._id),
     category: [p.category, p.subCategory].filter(Boolean).join(" > "),
@@ -118,7 +122,10 @@ router.get("/prerender/product/:idOrSlug", async (req, res) => {
     const priceText = sizes.length
       ? `From ₹${Math.min(...sizes.map((s) => s.price)).toLocaleString("en-IN")}`
       : `₹${Number(p.price).toLocaleString("en-IN")}`;
-    const desc = (p.seoDescription || p.description || `${p.name} — handcrafted at ${SITE_NAME}, shipped across India.`).replace(/\s+/g, " ");
+    // Stored meta/keywords when set, deterministic generated fallback otherwise.
+    const desc = effectiveMetaDescription(p);
+    const keywords = effectiveKeywords(p);
+    const bodyDescription = cleanText(p.description).length >= 20 ? p.description : buildDescriptionDraft(p);
 
     const schema = [
       organization,
@@ -142,14 +149,14 @@ router.get("/prerender/product/:idOrSlug", async (req, res) => {
 <h1>${esc(p.name)}</h1>
 <img src="${esc(imageOf(p))}" alt="${esc(p.name)}" width="600">
 <p><strong>${esc(priceText)}</strong> · ${p.trackInventory === false || p.stock > 0 ? "In stock" : "Out of stock"}</p>
-<p>${esc(p.description || "")}</p>
+<p>${esc(bodyDescription || "")}</p>
 ${sizes.length ? `<h2>Available lengths and prices</h2><ul>${sizes.map((s) => `<li>${s.inches} inch — ₹${s.price.toLocaleString("en-IN")}</li>`).join("")}</ul>` : ""}
 <p>Category: ${esc([p.category, p.subCategory].filter(Boolean).join(" › "))}</p>
 ${faq.length ? `<h2>Frequently asked questions</h2>${faq.map((f) => `<h3>${esc(f.q)}</h3><p>${esc(f.a)}</p>`).join("")}` : ""}
 <p><a href="${esc(url)}">View ${esc(p.name)} on ${SITE_NAME}</a></p>
 </article></main>`;
 
-    send(res, key, page({ title: `${p.name} - ${SITE_NAME}`, description: desc, canonical: url, image: imageOf(p), ogType: "product", body, schema }));
+    send(res, key, page({ title: cleanText(p.seoTitle) || `${p.name} - ${SITE_NAME}`, description: desc, keywords, canonical: url, image: imageOf(p), ogType: "product", body, schema }));
   } catch (err) {
     console.error("[seo] product prerender failed:", err.message);
     res.status(500).type("text").send("Error");
