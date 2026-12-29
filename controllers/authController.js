@@ -136,6 +136,11 @@ const login = async (req, res) => {
       });
     }
 
+    if (!user.password) {
+      return res.status(400).json({
+        error: "This account uses Google sign-in. Please continue with Google, or use Forgot password to set a password.",
+      });
+    }
     const match = await bcrypt.compare(plainPassword, user.password);
     if (!match) {
       // Increment failed attempts
@@ -222,11 +227,6 @@ const SUPPORT_EMAIL = "infinitycraftspacejsag@gmail.com";
 const deleteAccount = async (req, res) => {
   try {
     const password = req.body?.password;
-    if (typeof password !== "string" || !password) {
-      return res.status(400).json({
-        error: "Please enter your current password to delete your account.",
-      });
-    }
 
     const user = await User.findById(req.user._id);
     if (!user || user.deletedAt) {
@@ -241,10 +241,24 @@ const deleteAccount = async (req, res) => {
       });
     }
 
-    const match = await bcrypt.compare(password, user.password);
-    if (!match) {
+    if (user.password) {
+      if (typeof password !== "string" || !password) {
+        return res.status(400).json({
+          error: "Please enter your current password to delete your account.",
+        });
+      }
+      const match = await bcrypt.compare(password, user.password);
+      if (!match) {
       return res.status(400).json({
-        error: "Incorrect password. Your account has not been deleted.",
+          error: "Incorrect password. Your account has not been deleted.",
+        });
+      }
+    } else if (req.body?.confirmDelete !== true) {
+      // Google-only accounts have no password; the authenticated session
+      // plus an explicit confirmation is the proof. Frontend must send
+      // confirmDelete only after the user types/confirms in the UI.
+      return res.status(400).json({
+        error: "Please confirm account deletion to continue.",
       });
     }
 
@@ -312,6 +326,7 @@ const deleteAccount = async (req, res) => {
           referredBy: null,
           referralCredits: 0,
           hasSecurityQuestions: false,
+          authProvider: "local",
           securityQuestions: [],
           verificationAttempts: 0,
           passwordChangedAt: new Date(),
@@ -320,6 +335,8 @@ const deleteAccount = async (req, res) => {
         },
         $unset: {
           referralCode: "",
+          googleId: "",
+          avatar: "",
           verificationToken: "",
           verificationTokenExpiry: "",
           resetToken: "",

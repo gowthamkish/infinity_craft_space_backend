@@ -89,7 +89,7 @@ const protect = async (req, res, next) => {
       // Exclude password + all reset-flow token fields so they never surface in
       // getProfile or any endpoint that returns req.user directly.
       req.user = await User.findById(decoded.id).select(
-        "-password -verificationToken -verificationTokenExpiry -verificationAttempts -resetToken -resetTokenExpiry -previousPasswordHash"
+        "-password -googleId -verificationToken -verificationTokenExpiry -verificationAttempts -resetToken -resetTokenExpiry -previousPasswordHash"
       );
 
       if (!req.user) {
@@ -278,7 +278,7 @@ const optionalAuth = async (req, res, next) => {
       // never as a half-logged-in customer.
       if (decoded.type && decoded.type !== "access") continue;
       const user = await User.findById(decoded.id).select(
-        "-password -verificationToken -verificationTokenExpiry -verificationAttempts -resetToken -resetTokenExpiry -previousPasswordHash"
+        "-password -googleId -verificationToken -verificationTokenExpiry -verificationAttempts -resetToken -resetTokenExpiry -previousPasswordHash"
       );
       if (!user) continue;
       if (user.deletedAt) continue; // tombstone — treat as guest, never as the deleted customer

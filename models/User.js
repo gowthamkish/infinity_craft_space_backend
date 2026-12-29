@@ -16,7 +16,20 @@ const AddressSchema = new mongoose.Schema({
 const userSchema = new mongoose.Schema({
   username: { type: String, required: true },
   email: { type: String, required: true, unique: true },
-  password: { type: String, required: true },
+  // Passwordless for Google-only accounts; required for local accounts.
+  password: {
+    type: String,
+    required: function () { return !this.googleId; },
+  },
+  // Google sign-in identity (sub claim). Sparse+unique: many local users
+  // have none, but one Google account maps to at most one user.
+  googleId: { type: String, unique: true, sparse: true },
+  authProvider: {
+    type: String,
+    enum: ["local", "google", "google+local"],
+    default: "local",
+  },
+  avatar: { type: String, default: "" },
 
   // Role-based access (isAdmin kept for backward-compat)
   isAdmin: { type: Boolean, default: false },

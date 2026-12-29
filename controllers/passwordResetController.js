@@ -245,6 +245,8 @@ const resetPassword = async (req, res) => {
           loginAttempts: 0,
           lockUntil: null,
           refreshTokens: [], // revoke every session / device
+          // A Google-only user setting a password becomes google+local.
+          ...(user.googleId ? { authProvider: "google+local" } : {}),
         },
         $unset: {
           ...clearOtp,

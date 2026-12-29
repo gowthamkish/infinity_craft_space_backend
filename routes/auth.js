@@ -13,6 +13,7 @@ const {
   loginLimiter,
   registerLimiter,
   accountDeletionLimiter,
+  googleAuthLimiter,
 } = require("../middlewares/rateLimiter");
 const {
   register,
@@ -29,6 +30,12 @@ const {
   addToWishlist,
   removeFromWishlist,
 } = require("../controllers/authController");
+const {
+  googleLogin,
+  googleStart,
+  googleCallback,
+  googleExchange,
+} = require("../controllers/googleAuthController");
 
 // Token refresh
 router.post("/refresh-token", refreshAccessToken);
@@ -37,6 +44,13 @@ router.post("/refresh-token", refreshAccessToken);
 router.post("/register", registerLimiter, registerValidation, register);
 router.post("/login", loginLimiter, loginValidation, login);
 router.post("/logout", logout);
+
+// Google sign-in: web/mobile-web ID token, plus the Android system-browser
+// flow (start -> Google -> callback -> deep link -> one-time code exchange).
+router.post("/google", googleAuthLimiter, googleLogin);
+router.get("/google/start", googleAuthLimiter, googleStart);
+router.get("/google/callback", googleCallback);
+router.post("/google/exchange", googleAuthLimiter, googleExchange);
 
 // Profile
 router.get("/profile", protect, getProfile);

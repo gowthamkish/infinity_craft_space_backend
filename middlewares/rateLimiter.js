@@ -193,7 +193,21 @@ const resetPasswordLimiter = rateLimit({
   legacyHeaders: false,
 });
 
+// Google sign-in limiter — token verification + account creation surface.
+const googleAuthLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  message: {
+    success: false,
+    error: "Too many Google sign-in attempts, please try again after 15 minutes.",
+    retryAfter: "15 minutes",
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
 module.exports = {
+  googleAuthLimiter,
   apiLimiter,
   pushRegisterLimiter,
   authLimiter,
