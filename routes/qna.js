@@ -2,9 +2,9 @@ const express = require("express");
 const router = express.Router();
 const { protect, isAdmin } = require("../middlewares/authMiddleware");
 const QnA = require("../models/QnA");
-const Product = require("../models/Product");
 const { body, validationResult } = require("express-validator");
 const { runQnAAutoAnswerAgent } = require("../controllers/qnaAgentController");
+const { resolveProduct, isObjectIdString } = require("../utils/resolveProduct");
 
 // QnA documents store the asker's email for admin follow-up; it must never
 // be sent to other customers. Strip it from every non-admin response.
@@ -29,13 +29,14 @@ router.get("/product/:productId", async (req, res) => {
       sortOption = { isPinned: -1, helpful: -1 };
     }
 
-    // Existence check, page and count are independent — run them together
-    // (the 404 still wins below) instead of three serial round-trips. The
-    // product itself is never returned, so fetch only its _id.
-    const [product, qnaList, total] = await Promise.all([
-      Product.findById(req.params.productId).select("_id").lean(),
+    // Slug or ObjectId (PDP route param is the slug)
+    const product = await resolveProduct(req.params.productId);
+    if (!product) {
+      return res.status(404).json({ success: false, error: "Product not found" });
+    }
+    const [qnaList, total] = await Promise.all([
       QnA.find({
-        product: req.params.productId,
+        product: product._id,
         isApproved: true,
       })
         .populate("user", "username")
@@ -45,17 +46,10 @@ router.get("/product/:productId", async (req, res) => {
         .sort(sortOption)
         .lean(),
       QnA.countDocuments({
-        product: req.params.productId,
+        product: product._id,
         isApproved: true,
       }),
     ]);
-
-    if (!product) {
-      return res.status(404).json({
-        success: false,
-        error: "Product not found",
-      });
-    }
 
     res.set("Cache-Control", "public, max-age=30, stale-while-revalidate=120");
     res.status(200).json({
@@ -71,7 +65,6 @@ router.get("/product/:productId", async (req, res) => {
     res.status(500).json({
       success: false,
       error: "Failed to fetch Q&A",
-      details: error.message,
     });
   }
 });
@@ -88,7 +81,7 @@ router.post(
         return res.status(400).json({ success: false, errors: errors.array() });
       }
 
-      const product = await Product.findById(req.params.productId);
+      const product = await resolveProduct(req.params.productId);
       if (!product) {
         return res.status(404).json({
           success: false,
@@ -97,7 +90,7 @@ router.post(
       }
 
       const qna = new QnA({
-        product: req.params.productId,
+        product: product._id,
         user: req.user._id,
         userName: req.user.username,
         userEmail: req.user.email,
@@ -121,7 +114,6 @@ router.post(
       res.status(500).json({
         success: false,
         error: "Failed to post question",
-        details: error.message,
       });
     }
   },
@@ -139,7 +131,8 @@ router.post(
         return res.status(400).json({ success: false, errors: errors.array() });
       }
 
-      const qna = await QnA.findById(req.params.qnaId);
+      if (!isObjectIdString(req.params.qnaId)) return res.status(404).json({ success: false, error: "Question not found" });
+    const qna = await QnA.findById(req.params.qnaId);
       if (!qna) {
         return res.status(404).json({
           success: false,
@@ -166,7 +159,6 @@ router.post(
       res.status(500).json({
         success: false,
         error: "Failed to post answer",
-        details: error.message,
       });
     }
   },
@@ -175,6 +167,7 @@ router.post(
 // Mark as helpful (public)
 router.post("/:qnaId/helpful", async (req, res) => {
   try {
+    if (!isObjectIdString(req.params.qnaId)) return res.status(404).json({ success: false, error: "Question not found" });
     const qna = await QnA.findByIdAndUpdate(
       req.params.qnaId,
       { $inc: { helpful: 1 } },
@@ -196,7 +189,6 @@ router.post("/:qnaId/helpful", async (req, res) => {
     res.status(500).json({
       success: false,
       error: "Failed to update helpful count",
-      details: error.message,
     });
   }
 });
@@ -204,6 +196,7 @@ router.post("/:qnaId/helpful", async (req, res) => {
 // Mark as not helpful (public)
 router.post("/:qnaId/not-helpful", async (req, res) => {
   try {
+    if (!isObjectIdString(req.params.qnaId)) return res.status(404).json({ success: false, error: "Question not found" });
     const qna = await QnA.findByIdAndUpdate(
       req.params.qnaId,
       { $inc: { notHelpful: 1 } },
@@ -225,7 +218,6 @@ router.post("/:qnaId/not-helpful", async (req, res) => {
     res.status(500).json({
       success: false,
       error: "Failed to update not helpful count",
-      details: error.message,
     });
   }
 });
@@ -233,6 +225,7 @@ router.post("/:qnaId/not-helpful", async (req, res) => {
 // Pin question (admin only)
 router.post("/:qnaId/pin", protect, isAdmin, async (req, res) => {
   try {
+    if (!isObjectIdString(req.params.qnaId)) return res.status(404).json({ success: false, error: "Question not found" });
     const qna = await QnA.findByIdAndUpdate(
       req.params.qnaId,
       { isPinned: true },
@@ -254,7 +247,6 @@ router.post("/:qnaId/pin", protect, isAdmin, async (req, res) => {
     res.status(500).json({
       success: false,
       error: "Failed to pin question",
-      details: error.message,
     });
   }
 });
@@ -283,7 +275,7 @@ router.get("/admin/drafts", protect, isAdmin, async (req, res) => {
       pagination: { page: safePage, limit: safeLimit, total, pages: Math.ceil(total / safeLimit) },
     });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: "Something went wrong. Please try again." });
   }
 });
 
@@ -292,6 +284,7 @@ router.post("/:qnaId/approve-ai-answer", protect, isAdmin, async (req, res) => {
   try {
     const { editedContent } = req.body; // admin can optionally edit before approving
 
+    if (!isObjectIdString(req.params.qnaId)) return res.status(404).json({ success: false, error: "Question not found" });
     const qna = await QnA.findById(req.params.qnaId);
     if (!qna) return res.status(404).json({ success: false, error: "Question not found" });
     if (!qna.aiDraftAnswer?.content) {
@@ -317,13 +310,14 @@ router.post("/:qnaId/approve-ai-answer", protect, isAdmin, async (req, res) => {
 
     res.json({ success: true, message: "AI answer approved and posted", data: qna });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: "Something went wrong. Please try again." });
   }
 });
 
 // Admin: Dismiss AI draft answer
 router.post("/:qnaId/dismiss-ai-answer", protect, isAdmin, async (req, res) => {
   try {
+    if (!isObjectIdString(req.params.qnaId)) return res.status(404).json({ success: false, error: "Question not found" });
     const qna = await QnA.findByIdAndUpdate(
       req.params.qnaId,
       { "aiDraftAnswer.status": "dismissed" },
@@ -332,13 +326,14 @@ router.post("/:qnaId/dismiss-ai-answer", protect, isAdmin, async (req, res) => {
     if (!qna) return res.status(404).json({ success: false, error: "Question not found" });
     res.json({ success: true, message: "AI draft dismissed" });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: "Something went wrong. Please try again." });
   }
 });
 
 // Approve question (admin only)
 router.post("/:qnaId/approve", protect, isAdmin, async (req, res) => {
   try {
+    if (!isObjectIdString(req.params.qnaId)) return res.status(404).json({ success: false, error: "Question not found" });
     const qna = await QnA.findByIdAndUpdate(
       req.params.qnaId,
       { isApproved: true },
@@ -360,7 +355,6 @@ router.post("/:qnaId/approve", protect, isAdmin, async (req, res) => {
     res.status(500).json({
       success: false,
       error: "Failed to approve question",
-      details: error.message,
     });
   }
 });

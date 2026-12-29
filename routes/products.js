@@ -1,6 +1,7 @@
 const router = require("express").Router();
 const Product = require("../models/Product");
 const { sanitizeStringSizes } = require("../utils/stringSizes");
+const { resolveProduct } = require("../utils/resolveProduct");
 const {
   upload,
   uploadBase64Image,
@@ -736,7 +737,10 @@ router.post("/:id/notify", async (req, res) => {
       return res.status(400).json({ success: false, error: "Valid email is required" });
     }
 
-    const product = await Product.findById(req.params.id).lean();
+    // Slug or ObjectId (PDP route param is the slug)
+    const product = await resolveProduct(req.params.id, {
+      select: "_id trackInventory stock",
+    });
     if (!product) {
       return res.status(404).json({ success: false, error: "Product not found" });
     }
@@ -746,9 +750,9 @@ router.post("/:id/notify", async (req, res) => {
     }
 
     await StockAlert.findOneAndUpdate(
-      { productId: req.params.id, email: email.trim().toLowerCase() },
+      { productId: product._id, email: email.trim().toLowerCase() },
       {
-        productId: req.params.id,
+        productId: product._id,
         email: email.trim().toLowerCase(),
         userId: req.user?._id || null,
         notifiedAt: null,
@@ -769,7 +773,8 @@ router.post("/:id/notify", async (req, res) => {
 router.delete("/:id/notify", async (req, res) => {
   try {
     const { email } = req.body;
-    await StockAlert.deleteOne({ productId: req.params.id, email: String(email || "").trim().toLowerCase() });
+    const product = await resolveProduct(req.params.id);
+    await StockAlert.deleteOne({ productId: product ? product._id : req.params.id, email: String(email || "").trim().toLowerCase() });
     res.json({ success: true, message: "Notification cancelled." });
   } catch (err) {
     res.status(500).json({ success: false, error: "Failed to cancel alert" });

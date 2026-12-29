@@ -10,6 +10,7 @@ const {
 
 const listCache = require("../utils/productListCache");
 const { parseProductListQuery } = require("../utils/productListQuery");
+const { resolveProduct } = require("../utils/resolveProduct");
 
 // Public catalogue reads are identical for every visitor, so browsers (and any
 // CDN in front of Render) may reuse them briefly instead of re-hitting the API
@@ -66,9 +67,7 @@ const getProduct = async (req, res) => {
   try {
     // Accept either the ObjectId or the SEO slug (canonical URLs use the slug)
     const { id } = req.params;
-    const product = require("mongoose").Types.ObjectId.isValid(id)
-      ? await Product.findById(id).lean()
-      : await Product.findOne({ slug: id }).lean();
+    const product = await resolveProduct(id, { select: null });
     // Deactivated products are gone for customers (404, same as missing);
     // admins may still open them, e.g. to edit/reactivate.
     if (!product || (product.isActive === false && !req.user?.isAdmin)) {
@@ -236,11 +235,11 @@ const getRecommendations = async (req, res) => {
   try {
     const { id } = req.params;
     const limit = Math.min(parseInt(req.query.limit) || 6, 20);
-    const product = await Product.findById(id).select("_id").lean();
+    const product = await resolveProduct(id);
     if (!product) {
       return res.status(404).json({ success: false, error: "Product not found" });
     }
-    const recommendations = await getRecommendationsByProductId(id, limit);
+    const recommendations = await getRecommendationsByProductId(product._id, limit);
     res.set("Cache-Control", PUBLIC_CACHE);
     res.json({ success: true, count: recommendations.length, data: recommendations });
   } catch (err) {
@@ -279,11 +278,11 @@ const getBoughtTogetherProducts = async (req, res) => {
   try {
     const { id } = req.params;
     const limit = Math.min(parseInt(req.query.limit) || 5, 15);
-    const product = await Product.findById(id).select("_id").lean();
+    const product = await resolveProduct(id);
     if (!product) {
       return res.status(404).json({ success: false, error: "Product not found" });
     }
-    const products = await getBoughtTogether(id, limit);
+    const products = await getBoughtTogether(product._id, limit);
     res.set("Cache-Control", PUBLIC_CACHE);
     res.json({ success: true, count: products.length, data: products });
   } catch (err) {

@@ -23,7 +23,7 @@
 
 const express = require("express");
 const router = express.Router();
-const Product = require("../models/Product");
+const { resolveProduct } = require("../utils/resolveProduct");
 const { estimateDelivery, isValidPincode } = require("../utils/deliveryCalculator");
 
 // Rate-limit: reuse apiLimiter if available, else no-op
@@ -57,18 +57,10 @@ const estimateHandler = async (req, res) => {
   }
 
   // ── 2. Load product ───────────────────────────────────────────────────────
-  let product;
-  try {
-    product = await Product.findById(productId).lean().select(
-      "isCustomizable processingDaysMin processingDaysMax name estimatedDelivery"
-    );
-  } catch {
-    return res.status(400).json({
-      success: false,
-      code: "INVALID_PRODUCT",
-      message: "Invalid product ID.",
-    });
-  }
+  // Slug or ObjectId
+  const product = await resolveProduct(productId, {
+    select: "isCustomizable processingDaysMin processingDaysMax name estimatedDelivery",
+  });
 
   if (!product) {
     return res.status(404).json({

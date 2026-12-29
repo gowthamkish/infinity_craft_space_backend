@@ -11,6 +11,7 @@ const NewsletterSubscriber = require("../models/NewsletterSubscriber");
 const ChatLog = require("../models/ChatLog");
 const { issueTokens, revokeRefreshToken, setAuthCookies, clearAuthCookies } = require("../middlewares/authMiddleware");
 const { isCapacitorClient, refreshTokenBodyField } = require("../utils/clientPlatform");
+const { resolveProduct } = require("../utils/resolveProduct");
 
 const { SECURITY_QUESTIONS } = require("../utils/securityQuestions");
 const {
@@ -448,9 +449,13 @@ const addToWishlist = async (req, res) => {
     const { productId } = req.body;
     if (!productId) return res.status(400).json({ error: "productId required" });
 
+    // Slug or ObjectId; store the real ObjectId
+    const product = await resolveProduct(productId);
+    if (!product) return res.status(404).json({ error: "Product not found" });
+
     const user = await User.findById(req.user._id);
-    if (!user.wishlist.some((id) => String(id) === String(productId))) {
-      user.wishlist.push(productId);
+    if (!user.wishlist.some((id) => String(id) === String(product._id))) {
+      user.wishlist.push(product._id);
       await user.save();
     }
     const populated = await User.findById(req.user._id).populate({
@@ -467,9 +472,12 @@ const addToWishlist = async (req, res) => {
 const removeFromWishlist = async (req, res) => {
   try {
     const { productId } = req.params;
+    // Resolve slug to ObjectId when possible; unknown refs just no-op
+    const product = await resolveProduct(productId);
+    const targetId = product ? String(product._id) : String(productId);
     const user = await User.findById(req.user._id);
     user.wishlist = user.wishlist.filter(
-      (id) => String(id) !== String(productId),
+      (id) => String(id) !== targetId,
     );
     await user.save();
     const populated = await User.findById(req.user._id).populate({
