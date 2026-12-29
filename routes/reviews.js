@@ -326,10 +326,12 @@ router.put("/:reviewId", protect, async (req, res) => {
       review.images.push(...(await uploadReviewImages(imagesToUpload)));
     }
 
-    // Update review fields
+    // Update review fields. Any content edit sends the review back to
+    // moderation so approved text cannot be swapped for unreviewed text.
     if (rating) review.rating = parseInt(rating);
     if (title) review.title = title.trim();
     if (comment) review.comment = comment.trim();
+    if (!req.user.isAdmin) review.status = "pending";
 
     await review.save();
     await recalculateProductRating(review.product);

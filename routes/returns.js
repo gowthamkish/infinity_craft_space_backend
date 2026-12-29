@@ -179,6 +179,24 @@ router.post(
         });
       }
 
+      // Validate return items against the order: no duplicates, item must
+      // belong to this order, quantity cannot exceed purchased quantity.
+      const orderItems = new Map((order.items || []).map((i) => [String(i.product?._id || i.product), i]));
+      const seen = new Set();
+      for (const item of parsedItems) {
+        const pid = String(item.productId || item.product || item._id || "");
+        if (!pid || seen.has(pid) || !orderItems.has(pid)) {
+          return res.status(400).json({ success: false, error: "Return items must belong to this order, without duplicates." });
+        }
+        seen.add(pid);
+        const qty = Number(item.quantity || 1);
+        const bought = Number(orderItems.get(pid).quantity || 1);
+        if (!Number.isInteger(qty) || qty < 1 || qty > bought) {
+          return res.status(400).json({ success: false, error: "Return quantity exceeds purchased quantity." });
+        }
+        item.quantity = qty;
+      }
+
       // Process uploaded images
       const images = req.files
         ? req.files.map((file) => ({

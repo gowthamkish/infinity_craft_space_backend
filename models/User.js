@@ -30,6 +30,10 @@ const userSchema = new mongoose.Schema({
     default: "local",
   },
   avatar: { type: String, default: "" },
+  // True only after Google verified sign-in or OTP password reset.
+  // Existing local users default false: password login still works, but
+  // a later Google link invalidates that unverified password (pre-hijack).
+  emailVerified: { type: Boolean, default: false },
 
   // Role-based access (isAdmin kept for backward-compat)
   isAdmin: { type: Boolean, default: false },

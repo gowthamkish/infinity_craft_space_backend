@@ -701,16 +701,18 @@ async function handleChat(req, res) {
     return res.status(400).json({ success: false, error: "messages array required" });
   }
 
-  // Validate and sanitize incoming messages (role: user only from client)
-  const safeMessages = clientMessages
-    .slice(-MAX_HISTORY_MESSAGES)
-    .filter((m) => ["user", "assistant"].includes(m.role))
-    .map((m) => ({
-      role: m.role,
-      content: typeof m.content === "string"
-        ? m.content.replace(/<[^>]+>/g, " ").slice(0, 2000)
-        : "",
-    }));
+  // Forged-history defence: client-supplied assistant turns are never
+  // trusted (they could fake prior confirmations/tool results). Only
+  // user messages are accepted; consecutive ones are merged.
+  const safeMessages = [];
+  for (const m of clientMessages.slice(-MAX_HISTORY_MESSAGES)) {
+    if (!m || m.role !== "user" || typeof m.content !== "string") continue;
+    const content = m.content.replace(/<[^>]+>/g, " ").slice(0, 2000).trim();
+    if (!content) continue;
+    const last = safeMessages[safeMessages.length - 1];
+    if (last) last.content = `${last.content}\n${content}`.slice(0, 4000);
+    else safeMessages.push({ role: "user", content });
+  }
 
   if (!safeMessages.length || safeMessages[safeMessages.length - 1].role !== "user") {
     return res.status(400).json({ success: false, error: "Last message must be from user" });

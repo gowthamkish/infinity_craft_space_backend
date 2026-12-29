@@ -24,7 +24,7 @@ const emailTemplates = {
     html: `
       <div style="font-family: Arial, sans-serif; max-width: 600px;">
         <h2>Order Confirmed!</h2>
-        <p>Hi ${user.username},</p>
+        <p>Hi ${esc(user.username)},</p>
         <p>Thank you for your order. Here are the details:</p>
         
         <div style="background: #f5f5f5; padding: 15px; border-radius: 5px; margin: 20px 0;">
@@ -35,7 +35,7 @@ const emailTemplates = {
 
         <h3>Items Ordered:</h3>
         <ul>
-          ${order.items.map((item) => `<li>${item.product.name} x${item.quantity} - ₹${item.totalPrice}</li>`).join("")}
+          ${order.items.map((item) => `<li>${esc(item.product.name)} x${item.quantity} - ₹${item.totalPrice}</li>`).join("")}
         </ul>
 
         <h3>Shipping Address:</h3>
@@ -98,7 +98,7 @@ const emailTemplates = {
     html: `
       <div style="font-family: Arial, sans-serif; max-width: 600px;">
         <h2>Remember Your Cart?</h2>
-        <p>Hi ${user.username},</p>
+        <p>Hi ${esc(user.username)},</p>
         <p>You left ${cartItems.length} item(s) in your cart. Your order awaits!</p>
         
         <h3>Items in Your Cart:</h3>
@@ -141,7 +141,7 @@ const emailTemplates = {
     html: `
       <div style="font-family: Arial, sans-serif; max-width: 600px;">
         <h2>Return Approved ✓</h2>
-        <p>Hi ${user.username},</p>
+        <p>Hi ${esc(user.username)},</p>
         <p>Your return request has been approved.</p>
         
         <div style="background: #f5f5f5; padding: 15px; border-radius: 5px; margin: 20px 0;">
@@ -529,7 +529,7 @@ exports.sendStockAlertEmail = async (email, product) => {
         <h2>Good news! It's back in stock 🎉</h2>
         <p>A product you were watching is available again:</p>
         <div style="background: #f5f5f5; padding: 15px; border-radius: 5px; margin: 20px 0;">
-          <p><strong>${product.name}</strong></p>
+          <p><strong>${esc(product.name)}</strong></p>
           ${product.price ? `<p>Price: ₹${product.price}</p>` : ""}
         </div>
         <p style="margin: 20px 0;">

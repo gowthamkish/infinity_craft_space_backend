@@ -5,6 +5,8 @@ const { evaluateCoupon, CouponError } = require("../utils/coupons");
 const Coupon = require("../models/Coupon");
 const Order = require("../models/Order");
 const { body, validationResult } = require("express-validator");
+const rateLimit = require("express-rate-limit");
+const couponValidateLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 30, standardHeaders: true, legacyHeaders: false, message: { success: false, error: "Too many coupon attempts. Please wait a few minutes." } });
 
 // Get all coupons (admin only)
 router.get("/", protect, isAdmin, async (req, res) => {
@@ -71,6 +73,7 @@ router.get("/:id", protect, isAdmin, async (req, res) => {
 // Validate coupon code (public; per-customer limits are checked too when signed in)
 router.post(
   "/validate",
+  couponValidateLimiter,
   optionalAuth,
   [
     body("code").notEmpty().trim().toUpperCase(),

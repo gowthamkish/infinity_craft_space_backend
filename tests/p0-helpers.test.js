@@ -94,7 +94,7 @@ test("business days skip Sundays", () => {
 
 // ── Base64 image validation ──────────────────────────────────────────────────
 test("base64 image validation accepts images and rejects other types", () => {
-  const png = `data:image/png;base64,${"A".repeat(400)}`;
+  const png = `data:image/png;base64,${Buffer.concat([Buffer.from([0x89,0x50,0x4e,0x47]), Buffer.alloc(300)]).toString("base64")}`;
   const ok = validateBase64Image(png);
   assert.equal(ok.mime, "image/png");
   assert.ok(ok.bytes > 0 && ok.bytes < 1024);

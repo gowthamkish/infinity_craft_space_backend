@@ -165,6 +165,7 @@ test("forgot-password: unknown email gets the generic response, nothing stored o
       auditStub,
       [User, "findOne", () => ({ select: async () => null })],
       [User, "updateOne", async (...args) => { updates.push(args); return {}; }],
+      [User, "findOneAndUpdate", async (filter, update) => { updates.push([filter, update]); if (user) user.passwordResetOtpAttempts = (user.passwordResetOtpAttempts||0)+1; return user; }],
       [emailService, "sendPasswordResetOtp", async (...args) => { sent.push(args); return true; }],
     ],
     async () => {
@@ -192,6 +193,7 @@ test("forgot-password: known email stores only a hash and emails the 6-digit cod
       auditStub,
       [User, "findOne", () => ({ select: async () => account })],
       [User, "updateOne", async (...args) => { updates.push(args); return {}; }],
+      [User, "findOneAndUpdate", async (filter, update) => { updates.push([filter, update]); if (user) user.passwordResetOtpAttempts = (user.passwordResetOtpAttempts||0)+1; return user; }],
       [emailService, "sendPasswordResetOtp", async (...args) => { sent.push(args); return true; }],
     ],
     async () => {
@@ -243,6 +245,7 @@ const runReset = async (user, body) => {
       auditStub,
       [User, "findOne", () => ({ select: async () => user })],
       [User, "updateOne", async (...args) => { updates.push(args); return {}; }],
+      [User, "findOneAndUpdate", async (filter, update) => { updates.push([filter, update]); if (user) user.passwordResetOtpAttempts = (user.passwordResetOtpAttempts||0)+1; return user; }],
     ],
     () => resetPassword(fakeReq(body), res),
   );
@@ -288,7 +291,7 @@ test("reset-password: wrong code is a generic error and counts the attempt", asy
     success: false,
     error: "Invalid or expired reset code. Please request a new code.",
   });
-  assert.deepEqual(updates[0][1], { $set: { passwordResetOtpAttempts: 2 } });
+  assert.deepEqual(updates[0][1], { $inc: { passwordResetOtpAttempts: 1 } });
 });
 
 test("reset-password: fifth wrong guess invalidates the code", async () => {
@@ -299,8 +302,8 @@ test("reset-password: fifth wrong guess invalidates the code", async () => {
     newPassword: NEW_PASSWORD,
   });
   assert.equal(res.statusCode, 400);
-  assert.ok(updates[0][1].$unset.passwordResetOtpHash !== undefined);
-  assert.equal(updates[0][1].$set, undefined);
+  assert.ok(updates.some((u) => u[1].$unset?.passwordResetOtpHash !== undefined));
+  
 });
 
 test("reset-password: attempt budget already spent rejects even the right code", async () => {
@@ -311,7 +314,7 @@ test("reset-password: attempt budget already spent rejects even the right code",
     newPassword: NEW_PASSWORD,
   });
   assert.equal(res.statusCode, 400);
-  assert.ok(updates[0][1].$unset.passwordResetOtpHash !== undefined);
+  assert.ok(updates.some((u) => u[1].$unset?.passwordResetOtpHash !== undefined));
 });
 
 test("reset-password: expired code is rejected and cleared", async () => {
@@ -325,7 +328,7 @@ test("reset-password: expired code is rejected and cleared", async () => {
   });
   assert.equal(res.statusCode, 400);
   assert.match(res.body.error, /Invalid or expired/);
-  assert.ok(updates[0][1].$unset.passwordResetOtpHash !== undefined);
+  assert.ok(updates.some((u) => u[1].$unset?.passwordResetOtpHash !== undefined));
 });
 
 test("reset-password: unknown email gets the same generic error", async () => {

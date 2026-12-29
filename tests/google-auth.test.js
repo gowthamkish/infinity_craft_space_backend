@@ -137,7 +137,7 @@ test("new Google user is created passwordless", async () => {
 
 test("existing password account links by verified email (Gmail variant)", async () => {
   const User = stubUserModel([
-    { _id: "u1", username: "First", email: "firstlast@gmail.com", password: "hash", authProvider: "local" },
+    { _id: "u1", username: "First", email: "firstlast@gmail.com", password: "hash", authProvider: "local", emailVerified: true },
   ]);
   const { user, linked, created } = await resolveGoogleUser(User, profile);
   assert.equal(linked, true);

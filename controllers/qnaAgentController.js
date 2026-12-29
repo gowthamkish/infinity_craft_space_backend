@@ -18,7 +18,7 @@ const Notification = require("../models/Notification");
 const { embedText } = require("../utils/embeddings");
 const { callClaudeJSON } = require("../utils/agentRunner");
 
-const AUTO_POST_THRESHOLD   = 0.80; // auto-post if confidence >= this
+const AUTO_POST_THRESHOLD   = 2; // disabled: AI answers always need admin approval (prompt-injection guard)
 const DRAFT_THRESHOLD       = 0.50; // draft for admin if >= this, else just notify
 
 const SYSTEM_QNA = `You are Aria, the AI assistant for Infinity Craft Space — an Indian handcraft and ethnic jewellery brand. A customer has asked a question about a product.

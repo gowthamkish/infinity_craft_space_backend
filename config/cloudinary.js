@@ -67,6 +67,14 @@ function validateBase64Image(input) {
   }
   const padding = payload.endsWith("==") ? 2 : payload.endsWith("=") ? 1 : 0;
   const bytes = Math.floor((payload.length * 3) / 4) - padding;
+  // Magic-byte check: decoded header must match the claimed image type.
+  const head = Buffer.from(payload.slice(0, 24), 'base64');
+  const magicOk =
+    (mime === 'image/jpeg' && head[0] === 0xff && head[1] === 0xd8) ||
+    (mime === 'image/png' && head.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47]))) ||
+    (mime === 'image/gif' && head.subarray(0, 3).toString() === 'GIF') ||
+    (mime === 'image/webp' && head.subarray(0, 4).toString() === 'RIFF' && head.subarray(8, 12).toString() === 'WEBP');
+  if (!magicOk) throw new Error('Image data does not match its file type.');
   if (bytes > MAX_BASE64_IMAGE_BYTES) {
     throw new Error("Image is too large. Maximum size is 10 MB per image.");
   }

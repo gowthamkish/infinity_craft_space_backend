@@ -266,7 +266,7 @@ mongoose.connection.on("reconnected", () => console.log("MongoDB reconnected"));
 app.use("/api/auth", authRoutes);
 app.use("/api/auth", passwordResetRoutes);
 app.use("/api/products", productRoutes);
-app.use("/api/admin", protect, isAdmin, adminRoutes);
+app.use("/api/admin", protect, isAdmin, require("./middlewares/adminAudit"), adminRoutes);
 app.use("/api/categories", categoryRoutes);
 app.use("/api/orders", protect, require("./routes/order"));
 app.use("/api/cart", protect, require("./routes/cart"));
@@ -354,15 +354,7 @@ app.use((error, req, res, next) => { // eslint-disable-line no-unused-vars
 // ── Health check ──────────────────────────────────────────────────────────────
 // email: provider + configured flag only (no secrets) — lets a broken
 // mail setup be spotted without opening the host's env panel.
-app.get("/health", (_req, res) =>
-  res.json({
-    status: "ok",
-    uptime: process.uptime(),
-    mongo: mongoose.connection.readyState === 1 ? "connected" : "disconnected",
-    email: require("./utils/emailService").getEmailConfigStatus(),
-    timestamp: new Date().toISOString(),
-  }),
-);
+app.get("/health", (_req, res) => res.json({ status: "ok" }));
 
 // ── Abandoned cart cron — daily at 10:00 AM IST ──────────────────────────────
 cron.schedule("0 10 * * *", () => {
