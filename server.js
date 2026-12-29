@@ -15,6 +15,7 @@ const { protect, isAdmin } = require("./middlewares/authMiddleware");
 const { apiLimiter, strictLimiter } = require("./middlewares/rateLimiter");
 const { sanitizeInput } = require("./middlewares/validators");
 const { resolveAllowedOrigins, requestOrigin } = require("./utils/clientPlatform");
+const { isNoOriginPath } = require("./utils/noOriginPaths");
 
 const crypto = require("crypto");
 const app = express();
@@ -83,12 +84,12 @@ const corsMiddleware = cors({
     optionsSuccessStatus: 200,
   });
 
-// Browsers always send an Origin header; crawlers and uptime monitors never do. These few read-only public
-// endpoints must work without one — otherwise Google can't fetch the sitemap and pingers get a 403.
+// XHR/fetch always sends an Origin header; crawlers, uptime monitors and
+// top-level navigations (Google OAuth start/callback) never do. These few
+// read-only endpoints must work without one — see utils/noOriginPaths.js.
 // Everything else keeps the strict rule.
-const NO_ORIGIN_PATHS = [/^\/sitemap\.xml$/, /^\/health$/, /^\/prerender\/(home|product\/[^/]+)$/, /^\/api\/(blog|seo)-agent\/tick$/];
 app.use((req, res, next) => {
-  const publicRead = !req.headers.origin && (req.method === "GET" || req.method === "HEAD") && NO_ORIGIN_PATHS.some((re) => re.test(req.path));
+  const publicRead = !req.headers.origin && isNoOriginPath(req.method, req.path);
   return publicRead ? next() : corsMiddleware(req, res, next);
 });
 

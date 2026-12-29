@@ -195,3 +195,14 @@ test("one-time login code is single-use", () => {
   assert.equal(consumeLoginCode(code), null);
   assert.equal(consumeLoginCode("bogus"), null);
 });
+
+test("google start/callback navigations are exempt from Origin requirement", () => {
+  const { isNoOriginPath } = require("../utils/noOriginPaths");
+  assert.equal(isNoOriginPath("GET", "/api/auth/google/start"), true);
+  assert.equal(isNoOriginPath("GET", "/api/auth/google/callback"), true);
+  // POST endpoints and other auth routes keep the strict rule
+  assert.equal(isNoOriginPath("POST", "/api/auth/google/start"), false);
+  assert.equal(isNoOriginPath("POST", "/api/auth/google"), false);
+  assert.equal(isNoOriginPath("GET", "/api/auth/google/exchange"), false);
+  assert.equal(isNoOriginPath("GET", "/api/orders"), false);
+});
