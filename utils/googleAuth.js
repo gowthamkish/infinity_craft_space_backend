@@ -164,6 +164,7 @@ async function resolveGoogleUser(User, profile) {
       user.avatar = profile.picture;
       dirty = true;
     }
+    if (!user.emailVerified) { user.emailVerified = true; dirty = true; }
     if (dirty) await user.save();
     return { user, created: false, linked: false };
   }
@@ -176,13 +177,24 @@ async function resolveGoogleUser(User, profile) {
         "This email is already linked to a different Google account. Please sign in with your password.",
       );
     }
+    // Pre-hijacking defence: a local account whose email was never
+    // verified may have been registered by someone else. Google has now
+    // proved ownership, so the old password and every session are
+    // invalidated; owner can set a new password via Forgot password.
+    const passwordInvalidated = Boolean(user.password && !user.emailVerified);
     user.googleId = profile.googleId;
-    if (!user.authProvider || user.authProvider === "local") {
+    user.emailVerified = true;
+    if (passwordInvalidated) {
+      user.password = undefined;
+      user.refreshTokens = [];
+      user.passwordChangedAt = new Date();
+      user.authProvider = "google";
+    } else if (!user.authProvider || user.authProvider === "local") {
       user.authProvider = user.password ? "google+local" : "google";
     }
     if (profile.picture && !user.avatar) user.avatar = profile.picture;
     await user.save();
-    return { user, created: false, linked: true };
+    return { user, created: false, linked: true, passwordInvalidated };
   }
 
   // Create. Username must be unique — suffix until free.
@@ -199,6 +211,7 @@ async function resolveGoogleUser(User, profile) {
     email: profile.email,
     googleId: profile.googleId,
     authProvider: "google",
+    emailVerified: true,
     avatar: profile.picture || "",
     // No password: schema requires one only when googleId is absent.
   });
@@ -218,13 +231,14 @@ function prune(map) {
 }
 
 /** Build the Google consent URL for the app flow and stash state/PKCE. */
-function createGoogleAuthRequest(config = googleConfig()) {
+function createGoogleAuthRequest(config = googleConfig(), appChallenge = "") {
   prune(pendingStates);
   const state = base64url(crypto.randomBytes(32));
   const nonce = base64url(crypto.randomBytes(32));
   const verifier = base64url(crypto.randomBytes(48));
   const challenge = base64url(crypto.createHash("sha256").update(verifier).digest());
-  pendingStates.set(state, { verifier, nonce, expiresAt: Date.now() + STATE_TTL_MS });
+  const appChal = /^[A-Za-z0-9_-]{43,128}$/.test(String(appChallenge || "")) ? String(appChallenge) : "";
+  pendingStates.set(state, { verifier, nonce, appChallenge: appChal, expiresAt: Date.now() + STATE_TTL_MS });
   const params = new URLSearchParams({
     client_id: config.clientId,
     redirect_uri: config.redirectUri,
@@ -270,24 +284,34 @@ async function exchangeCodeWithGoogle(code, verifier, config = googleConfig(), f
 }
 
 /** Mint a one-time login code for the deep link back into the app. */
-function createLoginCode(userId) {
+function createLoginCode(userId, appChallenge = "") {
   prune(pendingLoginCodes);
   const code = base64url(crypto.randomBytes(32));
   pendingLoginCodes.set(sha256(code), {
     userId: String(userId),
+    appChallenge: appChallenge || "",
     expiresAt: Date.now() + LOGIN_CODE_TTL_MS,
   });
   return code;
 }
 
 /** Consume a one-time login code exactly once. Returns userId or null. */
-function consumeLoginCode(code) {
+function consumeLoginCode(code, appVerifier = "") {
   prune(pendingLoginCodes);
   if (typeof code !== "string" || !code) return null;
   const key = sha256(code);
   const entry = pendingLoginCodes.get(key);
   pendingLoginCodes.delete(key);
-  return entry && entry.expiresAt > Date.now() ? entry.userId : null;
+  if (!entry || entry.expiresAt <= Date.now()) return null;
+  // Device binding: when the app supplied a challenge at /start, only
+  // the same app instance (holding the verifier) can exchange. Legacy
+  // app versions without a challenge still work (documented).
+  if (entry.appChallenge) {
+    const got = base64url(crypto.createHash("sha256").update(String(appVerifier || "")).digest());
+    const a = Buffer.from(got); const b = Buffer.from(entry.appChallenge);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  }
+  return entry.userId;
 }
 
 module.exports = {

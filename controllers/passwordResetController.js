@@ -200,16 +200,18 @@ const resetPassword = async (req, res) => {
 
     const codeOk = await bcrypt.compare(otp, user.passwordResetOtpHash);
     if (!codeOk) {
-      const attempts = (user.passwordResetOtpAttempts || 0) + 1;
+      // Atomic increment so parallel guesses share one attempt budget.
+      const updated = await User.findOneAndUpdate(
+        { _id: user._id, passwordResetOtpHash: user.passwordResetOtpHash },
+        { $inc: { passwordResetOtpAttempts: 1 } },
+        { new: true },
+      );
+      const attempts = updated?.passwordResetOtpAttempts ?? MAX_OTP_ATTEMPTS;
       if (attempts >= MAX_OTP_ATTEMPTS) {
         // Attempt budget spent — invalidate the code outright.
         await User.updateOne({ _id: user._id }, { $unset: clearOtp });
         await auditLog("otp_reset_locked", ip, ua, user._id, email);
       } else {
-        await User.updateOne(
-          { _id: user._id },
-          { $set: { passwordResetOtpAttempts: attempts } },
-        );
         await auditLog("otp_reset_fail", ip, ua, user._id, email);
       }
       return fail();
@@ -244,6 +246,7 @@ const resetPassword = async (req, res) => {
           passwordChangedAt: new Date(), // invalidates existing access JWTs
           loginAttempts: 0,
           lockUntil: null,
+          emailVerified: true, // OTP proved mailbox ownership
           refreshTokens: [], // revoke every session / device
           // A Google-only user setting a password becomes google+local.
           ...(user.googleId ? { authProvider: "google+local" } : {}),

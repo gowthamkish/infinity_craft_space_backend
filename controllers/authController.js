@@ -143,17 +143,20 @@ const login = async (req, res) => {
     }
     const match = await bcrypt.compare(plainPassword, user.password);
     if (!match) {
-      // Increment failed attempts
-      user.loginAttempts = (user.loginAttempts || 0) + 1;
-      if (user.loginAttempts >= MAX_LOGIN_ATTEMPTS) {
-        user.lockUntil = new Date(Date.now() + LOCK_TIME_MS);
-        await user.save();
+      // Atomic increment: parallel guesses cannot race the counter.
+      const updated = await User.findOneAndUpdate(
+        { _id: user._id },
+        { $inc: { loginAttempts: 1 } },
+        { new: true },
+      );
+      const attempts = updated?.loginAttempts || MAX_LOGIN_ATTEMPTS;
+      if (attempts >= MAX_LOGIN_ATTEMPTS) {
+        await User.updateOne({ _id: user._id }, { $set: { lockUntil: new Date(Date.now() + LOCK_TIME_MS) } });
         return res.status(423).json({
           error: "Too many failed attempts. Account locked for 15 minutes.",
         });
       }
-      await user.save();
-      const remaining = MAX_LOGIN_ATTEMPTS - user.loginAttempts;
+      const remaining = MAX_LOGIN_ATTEMPTS - attempts;
       return res.status(400).json({
         error: `Invalid email or password. ${remaining} attempt${remaining !== 1 ? "s" : ""} remaining.`,
       });
