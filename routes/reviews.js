@@ -1,11 +1,14 @@
 const router = require("express").Router();
-const mongoose = require("mongoose");
 const Review = require("../models/Review");
 const Order = require("../models/Order");
 const { protect, isAdmin } = require("../middlewares/authMiddleware");
 const { uploadBase64Image, deleteImage } = require("../config/cloudinary");
 const { runReviewModerationAgent } = require("../controllers/reviewAgentController");
 const { recalculateProductRating } = require("../utils/productRatings");
+const { resolveProduct, isObjectIdString, PRODUCT_NOT_FOUND } = require("../utils/resolveProduct");
+
+// Friendly errors only — never leak raw Mongoose cast/validation messages.
+const friendly = (res, status, error) => res.status(status).json({ success: false, error });
 
 // Get all reviews for a product (public)
 
@@ -40,8 +43,11 @@ async function deleteReviewImages(publicIds) {
 
 router.get("/product/:productId", async (req, res) => {
   try {
-    const { productId } = req.params;
     const { page = 1, limit = 10, sortBy = "newest" } = req.query;
+    // Slug or ObjectId (PDP route param is the slug)
+    const product = await resolveProduct(req.params.productId);
+    if (!product) return res.status(404).json(PRODUCT_NOT_FOUND);
+    const productId = product._id;
 
     // Determine sort order
     let sortOptions = {};
@@ -87,7 +93,7 @@ router.get("/product/:productId", async (req, res) => {
         product: productId,
         status: "approved",
       }),
-      Review.calculateAverageRating(new mongoose.Types.ObjectId(productId)),
+      Review.calculateAverageRating(productId),
     ]);
 
     res.set("Cache-Control", "public, max-age=30, stale-while-revalidate=120");
@@ -106,7 +112,7 @@ router.get("/product/:productId", async (req, res) => {
     console.error("Error fetching reviews:", err);
     res.status(500).json({
       success: false,
-      error: err.message,
+      error: "Something went wrong. Please try again.",
     });
   }
 });
@@ -114,11 +120,10 @@ router.get("/product/:productId", async (req, res) => {
 // Get rating summary for a product (for product cards)
 router.get("/product/:productId/summary", async (req, res) => {
   try {
-    const { productId } = req.params;
+    const product = await resolveProduct(req.params.productId);
+    if (!product) return res.status(404).json(PRODUCT_NOT_FOUND);
 
-    const ratingStats = await Review.calculateAverageRating(
-      new mongoose.Types.ObjectId(productId),
-    );
+    const ratingStats = await Review.calculateAverageRating(product._id);
 
     res.set("Cache-Control", "public, max-age=30, stale-while-revalidate=120");
     res.json({
@@ -129,7 +134,7 @@ router.get("/product/:productId/summary", async (req, res) => {
     console.error("Error fetching rating summary:", err);
     res.status(500).json({
       success: false,
-      error: err.message,
+      error: "Something went wrong. Please try again.",
     });
   }
 });
@@ -137,7 +142,9 @@ router.get("/product/:productId/summary", async (req, res) => {
 // Check if user can review a product (must have purchased)
 router.get("/can-review/:productId", protect, async (req, res) => {
   try {
-    const { productId } = req.params;
+    const product = await resolveProduct(req.params.productId);
+    if (!product) return res.status(404).json(PRODUCT_NOT_FOUND);
+    const productId = product._id;
     const userId = req.user._id;
 
     // Independent checks — run together instead of serially.
@@ -173,7 +180,7 @@ router.get("/can-review/:productId", protect, async (req, res) => {
     console.error("Error checking review eligibility:", err);
     res.status(500).json({
       success: false,
-      error: err.message,
+      error: "Something went wrong. Please try again.",
     });
   }
 });
@@ -192,9 +199,14 @@ router.post("/", protect, async (req, res) => {
       });
     }
 
+    // Accept slug or ObjectId; store the real ObjectId
+    const product = await resolveProduct(productId);
+    if (!product) return res.status(404).json(PRODUCT_NOT_FOUND);
+    const resolvedProductId = product._id;
+
     // Check if user already reviewed this product
     const existingReview = await Review.findOne({
-      product: productId,
+      product: resolvedProductId,
       user: userId,
     });
 
@@ -208,7 +220,7 @@ router.post("/", protect, async (req, res) => {
     // Check if user has purchased this product
     const hasPurchased = await Order.findOne({
       userId: userId,
-      "items.product._id": productId,
+      "items.product._id": resolvedProductId,
       status: { $in: ["delivered", "confirmed", "shipped"] },
     });
 
@@ -223,7 +235,7 @@ router.post("/", protect, async (req, res) => {
     }
 
     const review = new Review({
-      product: productId,
+      product: resolvedProductId,
       user: userId,
       rating: parseInt(rating),
       title: title.trim(),
@@ -259,9 +271,12 @@ router.post("/", protect, async (req, res) => {
       });
     }
 
+    if (err.name === "ValidationError") {
+      return friendly(res, 400, "Please check your rating, title and review and try again.");
+    }
     res.status(500).json({
       success: false,
-      error: err.message,
+      error: "Something went wrong. Please try again.",
     });
   }
 });
@@ -273,6 +288,7 @@ router.put("/:reviewId", protect, async (req, res) => {
     const { rating, title, comment, images, imagesToDelete } = req.body;
     const userId = req.user._id;
 
+    if (!isObjectIdString(reviewId)) return friendly(res, 404, "Review not found");
     const review = await Review.findById(reviewId);
 
     if (!review) {
@@ -328,7 +344,7 @@ router.put("/:reviewId", protect, async (req, res) => {
     console.error("Error updating review:", err);
     res.status(500).json({
       success: false,
-      error: err.message,
+      error: "Something went wrong. Please try again.",
     });
   }
 });
@@ -340,6 +356,7 @@ router.delete("/:reviewId", protect, async (req, res) => {
     const userId = req.user._id;
     const isUserAdmin = req.user.isAdmin;
 
+    if (!isObjectIdString(reviewId)) return friendly(res, 404, "Review not found");
     const review = await Review.findById(reviewId);
 
     if (!review) {
@@ -374,7 +391,7 @@ router.delete("/:reviewId", protect, async (req, res) => {
     console.error("Error deleting review:", err);
     res.status(500).json({
       success: false,
-      error: err.message,
+      error: "Something went wrong. Please try again.",
     });
   }
 });
@@ -385,6 +402,7 @@ router.post("/:reviewId/helpful", protect, async (req, res) => {
     const { reviewId } = req.params;
     const userId = req.user._id;
 
+    if (!isObjectIdString(reviewId)) return friendly(res, 404, "Review not found");
     const review = await Review.findById(reviewId);
 
     if (!review) {
@@ -420,7 +438,7 @@ router.post("/:reviewId/helpful", protect, async (req, res) => {
     console.error("Error marking review as helpful:", err);
     res.status(500).json({
       success: false,
-      error: err.message,
+      error: "Something went wrong. Please try again.",
     });
   }
 });
@@ -439,6 +457,7 @@ router.post("/:reviewId/respond", protect, isAdmin, async (req, res) => {
       });
     }
 
+    if (!isObjectIdString(reviewId)) return friendly(res, 404, "Review not found");
     const review = await Review.findById(reviewId);
 
     if (!review) {
@@ -467,7 +486,7 @@ router.post("/:reviewId/respond", protect, isAdmin, async (req, res) => {
     console.error("Error adding admin response:", err);
     res.status(500).json({
       success: false,
-      error: err.message,
+      error: "Something went wrong. Please try again.",
     });
   }
 });
@@ -504,7 +523,7 @@ router.get("/admin/queue", protect, isAdmin, async (req, res) => {
       pagination: { page: safePage, limit: safeLimit, total, pages: Math.ceil(total / safeLimit) },
     });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: "Something went wrong. Please try again." });
   }
 });
 
@@ -516,6 +535,7 @@ router.put("/:reviewId/moderate", protect, isAdmin, async (req, res) => {
       return res.status(400).json({ success: false, error: "action must be 'approve' or 'reject'" });
     }
 
+    if (!isObjectIdString(req.params.reviewId)) return friendly(res, 404, "Review not found");
     const review = await Review.findByIdAndUpdate(
       req.params.reviewId,
       { status: action === "approve" ? "approved" : "rejected" },
@@ -527,7 +547,7 @@ router.put("/:reviewId/moderate", protect, isAdmin, async (req, res) => {
     await recalculateProductRating(review.product);
     res.json({ success: true, review });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: "Something went wrong. Please try again." });
   }
 });
 
@@ -536,6 +556,7 @@ router.post("/:reviewId/approve-draft", protect, isAdmin, async (req, res) => {
   try {
     const { editedComment } = req.body; // optional: admin can edit before approving
 
+    if (!isObjectIdString(req.params.reviewId)) return friendly(res, 404, "Review not found");
     const review = await Review.findById(req.params.reviewId);
     if (!review) return res.status(404).json({ success: false, error: "Review not found" });
     if (!review.aiDraftResponse?.comment) {
@@ -562,13 +583,14 @@ router.post("/:reviewId/approve-draft", protect, isAdmin, async (req, res) => {
 
     res.json({ success: true, message: "Draft approved and posted", review });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: "Something went wrong. Please try again." });
   }
 });
 
 // POST /reviews/:reviewId/dismiss-draft — admin dismisses the AI draft without posting
 router.post("/:reviewId/dismiss-draft", protect, isAdmin, async (req, res) => {
   try {
+    if (!isObjectIdString(req.params.reviewId)) return friendly(res, 404, "Review not found");
     const review = await Review.findByIdAndUpdate(
       req.params.reviewId,
       { "aiDraftResponse.status": "dismissed" },
@@ -577,7 +599,7 @@ router.post("/:reviewId/dismiss-draft", protect, isAdmin, async (req, res) => {
     if (!review) return res.status(404).json({ success: false, error: "Review not found" });
     res.json({ success: true, message: "Draft dismissed" });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: "Something went wrong. Please try again." });
   }
 });
 
@@ -613,7 +635,7 @@ router.get("/my-reviews", protect, async (req, res) => {
     console.error("Error fetching user reviews:", err);
     res.status(500).json({
       success: false,
-      error: err.message,
+      error: "Something went wrong. Please try again.",
     });
   }
 });
