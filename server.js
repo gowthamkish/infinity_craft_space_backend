@@ -154,6 +154,9 @@ function csrfProtect(req, res, next) {
     "/api/auth/verify-otp",
     "/api/auth/verify-answers",
     "/api/auth/reset-password",
+    // Google sign-in: unauthenticated, token/code verified server-side.
+    // (Prefix match covers /google, /google/exchange; start/callback are GET.)
+    "/api/auth/google",
   ];
   if (skipPaths.some((p) => req.path.startsWith(p))) return next();
 
