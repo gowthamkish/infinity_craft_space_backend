@@ -73,7 +73,7 @@ const googleStart = (req, res) => {
       "Google sign-in is not configured yet. Please sign in with email and password.",
     );
   }
-  const { url } = createGoogleAuthRequest(config, req.query.app_challenge);
+  const { url } = createGoogleAuthRequest(config, req.query.app_challenge || req.query.code_challenge);
   return res.redirect(url);
 };
 
@@ -102,7 +102,7 @@ const googleCallback = async (req, res) => {
 // POST /api/auth/google/exchange { code } — app trades the one-time code.
 const googleExchange = async (req, res) => {
   try {
-    const userId = consumeLoginCode(req.body?.code, req.body?.appVerifier);
+    const userId = consumeLoginCode(req.body?.code, req.body?.appVerifier || req.body?.code_verifier);
     if (!userId) {
       return res.status(401).json({
         error: "Google sign-in expired. Please try again.",
