@@ -7,7 +7,7 @@
 const NO_ORIGIN_PATHS = [
   /^\/sitemap\.xml$/,
   /^\/health$/,
-  /^\/prerender\/(home|product\/[^/]+)$/,
+  /^\/prerender\/(home|products|blog|blog\/[^/]+|category\/[^/]+|product\/[^/]+)$/,
   /^\/api\/(blog|seo)-agent\/tick$/,
   /^\/api\/auth\/google\/(start|callback)$/,
 ];
